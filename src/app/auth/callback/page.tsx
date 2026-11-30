@@ -23,8 +23,35 @@ function WorkerAuthCallbackContent() {
   );
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
 
+  // Prevent double execution in React StrictMode
+  const authProcessingRef = React.useRef(false);
+
   React.useEffect(() => {
-    let isCancelled = false;
+    // 0. If user already has an active session (e.g. from page reload or first React mount)
+    if (typeof window !== 'undefined') {
+      const existingToken =
+        localStorage.getItem('hec_worker_token') ||
+        localStorage.getItem('hec_auth_token');
+      const existingUserRaw = localStorage.getItem('hec_worker_user');
+      if (existingToken && existingUserRaw) {
+        try {
+          const user = JSON.parse(existingUserRaw);
+          if (user && user.roles) {
+            const { roleType, targetPath } = mapRoleSlugToWorkflowRole(
+              user.roles
+            );
+            setActiveRole(roleType);
+            router.replace(targetPath);
+            return;
+          }
+        } catch {
+          // continue with code exchange
+        }
+      }
+    }
+
+    if (authProcessingRef.current) return;
+    authProcessingRef.current = true;
 
     async function handleAuth() {
       if (errorParam) {
@@ -56,8 +83,26 @@ function WorkerAuthCallbackContent() {
         });
 
         if (!tokenRes.success || !tokenRes.tokens?.access_token) {
+          // If code was already exchanged in a previous mount or parallel call, check if token was saved
+          if (typeof window !== 'undefined') {
+            const tokenSaved =
+              localStorage.getItem('hec_worker_token') ||
+              localStorage.getItem('hec_auth_token');
+            const userRaw = localStorage.getItem('hec_worker_user');
+            if (tokenSaved && userRaw) {
+              const u = JSON.parse(userRaw);
+              const { roleType, targetPath } = mapRoleSlugToWorkflowRole(
+                u.roles || []
+              );
+              setActiveRole(roleType);
+              router.replace(targetPath);
+              return;
+            }
+          }
+
           throw new Error(
-            tokenRes.error || 'Failed to exchange authorization code for token.'
+            tokenRes.error ||
+              'Failed to exchange authorization code for session tokens.'
           );
         }
 
@@ -118,8 +163,6 @@ function WorkerAuthCallbackContent() {
         const { roleType, targetPath } = mapRoleSlugToWorkflowRole(roles);
         setActiveRole(roleType);
 
-        if (isCancelled) return;
-
         // Determine destination (default to role workspace e.g. /dashboard/controller-l1)
         let destination = targetPath;
         if (state) {
@@ -153,17 +196,12 @@ function WorkerAuthCallbackContent() {
 
         router.replace(destination);
       } catch (err: unknown) {
-        if (isCancelled) return;
         const msg = err instanceof Error ? err.message : 'Authentication failed';
         setErrorMessage(msg);
       }
     }
 
     handleAuth();
-
-    return () => {
-      isCancelled = true;
-    };
   }, [code, errorParam, errorDesc, state, router, setActiveRole]);
 
   return (
