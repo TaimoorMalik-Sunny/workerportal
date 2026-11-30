@@ -13,6 +13,8 @@ import { ROLE_PROFILES } from '@/config/roles';
 import { RoleType, HECApplication, DashboardMetrics } from '@/types/workflow';
 import { workflowEngine } from '@/services/workflowEngine';
 import { Badge } from '@/components/ui/badge';
+import { getStoredUser, WorkerUser } from '@/services/auth';
+import { Building2 } from 'lucide-react';
 
 // Map slug variants to canonical RoleType
 const ROLE_SLUG_MAP: Record<string, RoleType> = {
@@ -56,6 +58,9 @@ export default function RoleDashboardPage() {
   const [applications, setApplications] = React.useState<HECApplication[]>([]);
   const [metrics, setMetrics] = React.useState<DashboardMetrics | null>(null);
   const [isLoading, setIsLoading] = React.useState(true);
+  const [universities, setUniversities] = React.useState<Array<{ id: string; name: string; short_code: string }>>([]);
+  const [selectedUniversityId, setSelectedUniversityId] = React.useState<string>('');
+  const [currentUser, setCurrentUser] = React.useState<WorkerUser | null>(null);
 
   // If role is manager, redirect to the rich manager workspace
   React.useEffect(() => {
@@ -66,14 +71,40 @@ export default function RoleDashboardPage() {
     }
   }, [matchedRole, activeRole, setActiveRole, router]);
 
+  // Load universities and initialize user & selected university
+  React.useEffect(() => {
+    let isMounted = true;
+    const user = getStoredUser();
+    setCurrentUser(user);
+
+    workflowEngine.getUniversities().then((list) => {
+      if (!isMounted) return;
+      setUniversities(list);
+
+      const storedUniId = localStorage.getItem('hec_selected_university_id');
+      if (storedUniId && list.some((u) => u.id === storedUniId)) {
+        setSelectedUniversityId(storedUniId);
+      } else if (user?.university_id && list.some((u) => u.id === user.university_id)) {
+        setSelectedUniversityId(user.university_id);
+      } else if (list.length > 0) {
+        setSelectedUniversityId(list[0].id);
+      }
+    });
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
   const effectiveRole: RoleType =
     activeRole === 'ROLE_DUAL_STAFF' ? dualRoleSubRole : activeRole;
 
-  React.useEffect(() => {
+  const loadData = React.useCallback(() => {
     let isMounted = true;
+    setIsLoading(true);
     Promise.all([
-      workflowEngine.getTasksByRole(effectiveRole),
-      workflowEngine.getDashboardMetrics(effectiveRole),
+      workflowEngine.getTasksByRole(effectiveRole, undefined, selectedUniversityId || undefined),
+      workflowEngine.getDashboardMetrics(effectiveRole, selectedUniversityId || undefined),
     ])
       .then(([apps, kpis]) => {
         if (isMounted) {
@@ -92,7 +123,21 @@ export default function RoleDashboardPage() {
     return () => {
       isMounted = false;
     };
-  }, [effectiveRole]);
+  }, [effectiveRole, selectedUniversityId]);
+
+  React.useEffect(() => {
+    const cleanup = loadData();
+    return cleanup;
+  }, [loadData]);
+
+  const handleUniversityChange = (id: string) => {
+    setSelectedUniversityId(id);
+    if (id) {
+      localStorage.setItem('hec_selected_university_id', id);
+    } else {
+      localStorage.removeItem('hec_selected_university_id');
+    }
+  };
 
   const profile = ROLE_PROFILES[effectiveRole] || ROLE_PROFILES[activeRole];
 
@@ -122,13 +167,37 @@ export default function RoleDashboardPage() {
                 {profile.department} — {profile.description}
               </p>
             </div>
-            <div className="flex items-center gap-3">
-              <div className="rounded-xl border border-[#e5e5e5] bg-[#f8fafc] px-3.5 py-2 text-right">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* University Context Selector (from University Module) */}
+              <div className="flex items-center gap-2.5 rounded-xl border border-[#e5e5e5] bg-[#f8fafc] px-3.5 py-2 shadow-sm">
+                <Building2 className="h-4 w-4 shrink-0 text-[#009588]" />
+                <div className="flex flex-col">
+                  <label htmlFor="university-context-select" className="text-[10px] font-bold uppercase tracking-wider text-[#666666]">
+                    University
+                  </label>
+                  <select
+                    id="university-context-select"
+                    aria-label="Filter applications by university"
+                    value={selectedUniversityId}
+                    onChange={(e) => handleUniversityChange(e.target.value)}
+                    className="max-w-[210px] sm:max-w-[260px] truncate bg-transparent font-orbitron text-xs font-bold text-[#000000] outline-none cursor-pointer pr-1"
+                  >
+                    <option value="">All Universities</option>
+                    {universities.map((uni) => (
+                      <option key={uni.id} value={uni.id}>
+                        {uni.name} ({uni.short_code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#e5e5e5] bg-[#f8fafc] px-3.5 py-2 text-right shadow-sm">
                 <span className="block text-[11px] font-semibold text-[#666666] uppercase">
                   Logged In As
                 </span>
                 <span className="font-orbitron text-xs font-bold text-[#000000]">
-                  {profile.defaultUser.name}
+                  {currentUser?.full_name || currentUser?.username || profile.defaultUser.name}
                 </span>
               </div>
             </div>
@@ -157,6 +226,7 @@ export default function RoleDashboardPage() {
             <ApplicationsTable
               applications={applications}
               isLoading={isLoading}
+              onRefresh={loadData}
             />
           </section>
         </main>

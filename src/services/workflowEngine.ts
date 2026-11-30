@@ -251,9 +251,9 @@ export function mapBackendApplicationToHECApplication(
   const passingYear =
     parseInt(String(degreeDetails.passing_year || '2023'), 10) || 2023;
   const uniName =
+    raw.university?.name ||
     degreeDetails.university_name ||
     degreeDetails.degree_institute ||
-    raw.university?.name ||
     'Higher Education Commission Recognized University';
   const programTitle =
     degreeDetails.degree_program_title ||
@@ -436,10 +436,16 @@ export const workflowEngine = {
    */
   async getTasksByRole(
     role: RoleType,
-    filterStatus?: string
+    filterStatus?: string,
+    universityId?: string
   ): Promise<HECApplication[]> {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/applications`, {
+      const params = new URLSearchParams();
+      if (universityId) {
+        params.set('university_id', universityId);
+      }
+      const url = `${API_BASE_URL}/api/v1/applications${params.toString() ? `?${params.toString()}` : ''}`;
+      const res = await fetch(url, {
         headers: getAuthHeaders(),
       });
 
@@ -470,20 +476,8 @@ export const workflowEngine = {
           );
           break;
         case 'ROLE_CONTROLLER_L1':
-          results = results.filter((app) =>
-            ['PENDING_CONTROLLER_L1', 'IN_CONTROLLER_L1'].includes(
-              app.currentState
-            )
-          );
-          break;
         case 'ROLE_CONTROLLER_L2':
-          results = results.filter((app) =>
-            [
-              'PENDING_CONTROLLER_L2',
-              'IN_CONTROLLER_L2',
-              'PENDING_CONTROLLER_L1',
-            ].includes(app.currentState)
-          );
+          // University Controllers see all applications belonging to their university (already scoped by university_id)
           break;
         case 'ROLE_HEC_ATTESTATION':
           results = results.filter((app) =>
@@ -714,10 +708,27 @@ export const workflowEngine = {
   },
 
   /**
+   * Fetches the dynamic list of accredited universities from the University Module
+   */
+  async getUniversities(): Promise<Array<{ id: string; name: string; short_code: string }>> {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/universities/dropdown`, {
+        headers: getAuthHeaders(),
+      });
+      if (!res.ok) return [];
+      const json = await res.json();
+      return Array.isArray(json.data) ? json.data : [];
+    } catch (err) {
+      console.error('Failed to fetch universities dropdown:', err);
+      return [];
+    }
+  },
+
+  /**
    * Calculates dashboard KPI counts and metrics from real applications
    */
-  async getDashboardMetrics(role?: RoleType): Promise<DashboardMetrics> {
-    const apps = await this.getTasksByRole(role || 'ROLE_HEC_MANAGER');
+  async getDashboardMetrics(role?: RoleType, universityId?: string): Promise<DashboardMetrics> {
+    const apps = await this.getTasksByRole(role || 'ROLE_HEC_MANAGER', undefined, universityId);
 
     const totalApplications = apps.length;
     const pendingCount = apps.filter(

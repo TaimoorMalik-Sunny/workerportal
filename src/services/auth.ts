@@ -10,6 +10,9 @@ export interface WorkerUser {
   roles: string[];
   permissions: string[];
   password_change_required: boolean;
+  university_id?: string | null;
+  university_name?: string | null;
+  university_code?: string | null;
   digital_wallet?: string | null;
   wallet_status?: string;
 }
