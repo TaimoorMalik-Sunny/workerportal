@@ -16,6 +16,7 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { getStoredUser } from '@/services/auth';
 
 interface ApplicationsTableProps {
   applications: HECApplication[];
@@ -51,6 +52,27 @@ export function ApplicationsTable({
     if (selectedStatusFilter && selectedStatusFilter !== 'ALL') {
       if (selectedStatusFilter === 'Delayed') {
         result = result.filter((app) => app.isDelayed);
+      } else if (selectedStatusFilter.toLowerCase() === 'in-process') {
+        // Only show applications assigned to the currently logged in officer
+        const currentUser = getStoredUser();
+        const currentUserId = currentUser?.id ? String(currentUser.id) : null;
+        const currentUserName = currentUser
+          ? (currentUser.full_name || currentUser.username || '').toLowerCase()
+          : null;
+
+        result = result.filter((app) => {
+          if (app.semanticStatus.toLowerCase() !== 'in-process') return false;
+          if (currentUserId && app.assignedUserId && String(app.assignedUserId) === currentUserId) {
+            return true;
+          }
+          if (currentUserName && app.assignedUserName && app.assignedUserName.toLowerCase().includes(currentUserName)) {
+            return true;
+          }
+          if (!app.assignedUserId && !currentUserId) {
+            return true;
+          }
+          return false;
+        });
       } else {
         result = result.filter(
           (app) =>

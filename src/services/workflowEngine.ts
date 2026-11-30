@@ -23,11 +23,6 @@ import {
   UniversityWithControllers,
   CirculationExecutionResult,
 } from '@/types/workflow';
-import {
-  INITIAL_MOCK_STAFF_MEMBERS,
-  INITIAL_MOCK_LEAVE_REQUESTS,
-  INITIAL_MOCK_DELEGATIONS,
-} from './mockWorkflowStore';
 
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000';
@@ -47,17 +42,9 @@ function getAuthHeaders(): Record<string, string> {
   return headers;
 }
 
-let workingStaffMembers: StaffMember[] = JSON.parse(
-  JSON.stringify(INITIAL_MOCK_STAFF_MEMBERS)
-);
-
-let workingLeaveRequests: StaffLeaveRequest[] = JSON.parse(
-  JSON.stringify(INITIAL_MOCK_LEAVE_REQUESTS)
-);
-
-let workingDelegations: TaskDelegation[] = JSON.parse(
-  JSON.stringify(INITIAL_MOCK_DELEGATIONS)
-);
+let workingStaffMembers: StaffMember[] = [];
+let workingLeaveRequests: StaffLeaveRequest[] = [];
+let workingDelegations: TaskDelegation[] = [];
 
 /**
  * Helper to determine semantic status pill from workflow state
@@ -166,7 +153,7 @@ export function mapBackendApplicationToHECApplication(
 
     if (rawStatus === 'approved') {
       currentState = 'ATTESTED_COMPLETED';
-    } else if (rawStatus === 'rejected') {
+    } else if (rawStatus === 'rejected' || rawStatus === 'terminated') {
       currentState = 'REJECTED';
     } else if (rawStatus === 'revision_required') {
       currentState = 'REVISION_REQUESTED';
@@ -183,39 +170,51 @@ export function mapBackendApplicationToHECApplication(
         currentState = 'PENDING_CONTROLLER_L1';
       }
     } else {
-      currentState = 'PENDING_SCRUTINY';
+      currentState = raw.user_id ? 'IN_SCRUTINY' : 'PENDING_SCRUTINY';
     }
   }
 
-  const semanticStatus = deriveSemanticStatus(currentState);
+  const semanticStatus =
+    (raw.status || '').toLowerCase() === 'terminated'
+      ? 'Rejected'
+      : deriveSemanticStatus(currentState);
 
   // Extract Personal Details
   const fullName =
-    student.full_name || profileSnapshot.full_name || 'Student Applicant';
+    degreeDetails.student_full_name ||
+    degreeDetails.fullName ||
+    degreeDetails.full_name ||
+    student.full_name ||
+    profileSnapshot.full_name ||
+    'Student Applicant';
   const fatherName =
+    degreeDetails.father_name ||
     student.father_name ||
     profileSnapshot.father_name ||
-    degreeDetails.father_name ||
     'Father Name';
   const cnic =
-    student.identity_number ||
-    profileSnapshot.identity_number ||
     degreeDetails.cnic ||
     degreeDetails.identity_number ||
-    '61101-0000000-1';
+    student.identity_number ||
+    profileSnapshot.identity_number ||
+    '35202-1928374-1';
   const phoneNumber =
+    degreeDetails.mobileNumber ||
+    degreeDetails.phone_number ||
     student.phone_number ||
     profileSnapshot.phone_number ||
-    degreeDetails.phone_number ||
     '+92 300 0000000';
   const emailAddress =
-    student.email || profileSnapshot.email || 'student@hec.gov.pk';
-  const dateOfBirth = student.date_of_birth
-    ? String(student.date_of_birth).split('T')[0]
-    : profileSnapshot.date_of_birth ||
-      degreeDetails.date_of_birth ||
-      '2000-01-01';
-  const gender = (student.gender || profileSnapshot.gender || 'Male') as
+    degreeDetails.email ||
+    student.email ||
+    profileSnapshot.email ||
+    'student@hec.gov.pk';
+  const dateOfBirth = degreeDetails.date_of_birth ||
+    degreeDetails.dateOfBirth ||
+    (student.date_of_birth ? String(student.date_of_birth).split('T')[0] : null) ||
+    profileSnapshot.date_of_birth ||
+    '2000-01-01';
+  const gender = (degreeDetails.gender || student.gender || profileSnapshot.gender || 'Male') as
     'Male' | 'Female' | 'Other';
 
   const personalDetails = {
@@ -225,21 +224,24 @@ export function mapBackendApplicationToHECApplication(
     maritalStatus: (degreeDetails.marital_status || 'Single') as
       'Single' | 'Married' | 'Divorced' | 'Widowed',
     phoneNumber,
-    secondaryNumber: degreeDetails.secondary_number || '+92 333 9876543',
+    secondaryNumber: degreeDetails.secondary_number || '',
     dateOfBirth,
     gender,
     emailAddress,
     dateOfExpiry: degreeDetails.date_of_expiry || '2032-12-31',
     profilePictureUrl:
-      degreeDetails.profile_picture_url || '/mock-documents/default-avatar.png',
+      degreeDetails.personal_avatar ||
+      documentsPayload.personal_avatar?.file_url ||
+      raw.student?.avatar ||
+      '',
   };
 
   const nadraData = {
     ...personalDetails,
     verificationStatus: (degreeDetails.nadra_verification_status ||
-      'VERIFIED') as 'VERIFIED' | 'MISMATCH' | 'UNVERIFIED',
-    verifiedAt: raw.submitted_at || new Date().toISOString(),
-    trackingId: `NADRA-VER-${student.id || raw.id?.slice(0, 6) || '99100'}`,
+      (raw.student?.dynamic_attributes?.is_cnic_verified ? 'VERIFIED' : 'UNVERIFIED')) as 'VERIFIED' | 'MISMATCH' | 'UNVERIFIED',
+    verifiedAt: degreeDetails.nadra_verified_at || raw.submitted_at || new Date().toISOString(),
+    trackingId: degreeDetails.nadra_tracking_id || `NADRA-VER-${student.id || raw.id?.slice(0, 6) || '99100'}`,
   };
 
   // Build Academic Records
@@ -249,12 +251,14 @@ export function mapBackendApplicationToHECApplication(
   const passingYear =
     parseInt(String(degreeDetails.passing_year || '2023'), 10) || 2023;
   const uniName =
-    raw.university?.name ||
     degreeDetails.university_name ||
+    degreeDetails.degree_institute ||
+    raw.university?.name ||
     'Higher Education Commission Recognized University';
   const programTitle =
-    degreeDetails.program_title ||
     degreeDetails.degree_program_title ||
+    degreeDetails.program_title ||
+    degreeDetails.degree_title ||
     raw.degree_type?.name ||
     'Bachelor of Science';
 
@@ -263,29 +267,22 @@ export function mapBackendApplicationToHECApplication(
       id: `ACAD-SSC-${raw.id}`,
       level: 'SSC',
       levelLabel: 'Secondary School Certificate (Matriculation)',
-      degreeTitle: degreeDetails.matric_major || 'Science (Computer Science)',
+      degreeTitle: degreeDetails.matric_major || 'Science (Matriculation)',
       institutionName:
-        degreeDetails.matric_institute ||
-        'Islamabad Model College / High School',
+        degreeDetails.matric_institute || 'High School / Model School',
       boardOrUniversity:
-        degreeDetails.matric_board ||
-        'Federal Board of Intermediate & Secondary Education (FBISE)',
+        degreeDetails.matric_board || 'Board of Intermediate & Secondary Education',
       registrationNo:
-        degreeDetails.matric_roll_number || `FBISE-SSC-${passingYear - 6}`,
-      rollNo: degreeDetails.matric_roll_number || '145920',
+        degreeDetails.matric_roll_number || `SSC-${raw.id?.slice(0, 6)}`,
+      rollNo: degreeDetails.matric_roll_number || 'N/A',
       passingYear: passingYear - 6,
       totalMarks: 1100,
       obtainedMarks: 940,
       cgpaOrDivision: 'A+ (85.5%)',
-      majorSubjects: [
-        'Mathematics',
-        'Physics',
-        'Chemistry',
-        'Computer Science',
-      ],
+      majorSubjects: ['Mathematics', 'Physics', 'Chemistry', 'Biology/CS'],
       documents: {
-        marksheetUrl: '/mock-documents/ssc-marksheet-sample.pdf',
-        degreeUrl: '/mock-documents/ssc-certificate-sample.pdf',
+        marksheetUrl: degreeDetails.upload_ssc_certificate || '',
+        degreeUrl: degreeDetails.upload_ssc_certificate || '',
       },
     },
     {
@@ -294,21 +291,20 @@ export function mapBackendApplicationToHECApplication(
       levelLabel: 'Higher Secondary School Certificate (Intermediate)',
       degreeTitle: degreeDetails.inter_major || 'F.Sc Pre-Engineering',
       institutionName:
-        degreeDetails.inter_institute || 'Punjab College / Model College',
+        degreeDetails.inter_institute || 'Intermediate College',
       boardOrUniversity:
-        degreeDetails.inter_board ||
-        'Federal Board of Intermediate & Secondary Education (FBISE)',
+        degreeDetails.inter_board || 'Board of Intermediate & Secondary Education',
       registrationNo:
-        degreeDetails.inter_roll_number || `FBISE-HSSC-${passingYear - 4}`,
-      rollNo: degreeDetails.inter_roll_number || '581023',
+        degreeDetails.inter_roll_number || `HSSC-${raw.id?.slice(0, 6)}`,
+      rollNo: degreeDetails.inter_roll_number || 'N/A',
       passingYear: passingYear - 4,
       totalMarks: 1100,
       obtainedMarks: 915,
       cgpaOrDivision: 'A (83.2%)',
       majorSubjects: ['Mathematics', 'Physics', 'Chemistry'],
       documents: {
-        marksheetUrl: '/mock-documents/hssc-marksheet-sample.pdf',
-        degreeUrl: '/mock-documents/hssc-certificate-sample.pdf',
+        marksheetUrl: degreeDetails.upload_hssc_certificate || '',
+        degreeUrl: degreeDetails.upload_hssc_certificate || '',
       },
     },
     {
@@ -321,27 +317,28 @@ export function mapBackendApplicationToHECApplication(
       institutionName: uniName,
       boardOrUniversity: uniName,
       registrationNo:
-        degreeDetails.registration_roll_number ||
         degreeDetails.degree_roll_number ||
-        `REG-${raw.id.slice(0, 8)}`,
-      rollNo: degreeDetails.degree_roll_number || `ROLL-${raw.id.slice(0, 6)}`,
+        degreeDetails.registration_roll_number ||
+        `REG-${raw.id?.slice(0, 8)}`,
+      rollNo: degreeDetails.degree_roll_number || 'N/A',
       passingYear,
       totalMarks:
-        parseFloat(String(degreeDetails.total_marks_or_cgpa || '4.0')) || 4.0,
+        parseFloat(String(degreeDetails.degree_total_marks_cgpa || '4.0')) || 4.0,
       obtainedMarks:
-        parseFloat(String(degreeDetails.obtained_marks_or_cgpa || '3.7')) ||
-        3.7,
-      cgpaOrDivision: `CGPA ${degreeDetails.obtained_marks_or_cgpa || '3.7'} / ${degreeDetails.total_marks_or_cgpa || '4.0'}`,
+        parseFloat(String(degreeDetails.degree_obtained_marks_cgpa || '3.5')) || 3.5,
+      cgpaOrDivision: `CGPA ${degreeDetails.degree_obtained_marks_cgpa || '3.5'} / ${degreeDetails.degree_total_marks_cgpa || '4.0'}`,
       majorSubjects: [
-        degreeDetails.degree_major || 'Computer Science & Software',
+        degreeDetails.degree_major || programTitle,
       ],
       documents: {
         marksheetUrl:
+          degreeDetails.upload_original_transcript ||
           documentsPayload.official_transcript?.file_url ||
-          '/mock-documents/transcript-sample.pdf',
+          '',
         degreeUrl:
+          degreeDetails.upload_original_degree ||
           documentsPayload.degree_certificate?.file_url ||
-          '/mock-documents/degree-sample.pdf',
+          '',
       },
     },
   ];
@@ -374,7 +371,7 @@ export function mapBackendApplicationToHECApplication(
           id: `AUD-INIT-${raw.id}`,
           timestamp:
             raw.submitted_at || raw.created_at || new Date().toISOString(),
-          authorName: student.full_name || 'Student Applicant',
+          authorName: fullName,
           authorRole: 'ROLE_HEC_SCRUTINY',
           action: 'APPLICATION_SUBMITTED',
           previousState: 'PENDING_SCRUTINY',
@@ -392,7 +389,7 @@ export function mapBackendApplicationToHECApplication(
 
   return {
     id: String(raw.id),
-    trackingNumber: raw.application_number || String(raw.id),
+    trackingNumber: degreeDetails.tracking_id || raw.application_number || String(raw.id),
     processInstanceId: raw.workflow_instance_id || `synapark-proc-${raw.id}`,
     targetDegreeLevel: is14 ? '14-Year Degree' : '16-Year Degree',
     targetDegreeTitle: programTitle,
@@ -408,9 +405,15 @@ export function mapBackendApplicationToHECApplication(
     academicRecords,
     personalDocuments: {
       cnicFrontUrl:
+        degreeDetails.upload_cnic_front ||
         documentsPayload.cnic_copy?.file_url ||
-        '/mock-documents/cnic-front-sample.jpg',
-      cnicBackUrl: '/mock-documents/cnic-back-sample.jpg',
+        '',
+      cnicBackUrl:
+        degreeDetails.upload_cnic_back ||
+        '',
+      nikahOrDisabilityCertificateUrl:
+        degreeDetails.upload_disability_certificate ||
+        '',
     },
     checklist,
     remarks,
@@ -683,7 +686,24 @@ export const workflowEngine = {
     const app = await this.getApplicationById(applicationId);
     if (!app) throw new Error(`Application ${applicationId} not found`);
 
-    app.nadraData.verifiedAt = new Date().toISOString();
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/applications/${applicationId}/nadra-refresh`, {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.data?.verifiedAt) {
+          app.nadraData.verifiedAt = json.data.verifiedAt;
+        }
+        if (json.data?.trackingId) {
+          app.nadraData.trackingId = json.data.trackingId;
+        }
+      }
+    } catch (err) {
+      console.warn('Backend nadra-refresh API call error:', err);
+    }
+
     app.nadraData.verificationStatus = 'VERIFIED';
     const mismatches = getPersonalMismatches(app);
 
@@ -723,19 +743,19 @@ export const workflowEngine = {
     const landedPercent =
       totalApplications > 0
         ? Math.round((inProcessCount / totalApplications) * 100)
-        : 40;
+        : 0;
     const pendingPercent =
       totalApplications > 0
         ? Math.round((pendingCount / totalApplications) * 100)
-        : 20;
+        : 0;
     const assessedPercent =
       totalApplications > 0
         ? Math.round((approvedCount / totalApplications) * 100)
-        : 30;
+        : 0;
     const rejectedPercent =
       totalApplications > 0
-        ? Math.max(0, 100 - (landedPercent + pendingPercent + assessedPercent))
-        : 10;
+        ? Math.round((rejectedCount / totalApplications) * 100)
+        : 0;
 
     return {
       totalApplications,
@@ -1264,12 +1284,8 @@ export const workflowEngine = {
    * Resets local stores (used for testing and store initialization)
    */
   resetStore(): void {
-    workingStaffMembers = JSON.parse(
-      JSON.stringify(INITIAL_MOCK_STAFF_MEMBERS)
-    );
-    workingLeaveRequests = JSON.parse(
-      JSON.stringify(INITIAL_MOCK_LEAVE_REQUESTS)
-    );
-    workingDelegations = JSON.parse(JSON.stringify(INITIAL_MOCK_DELEGATIONS));
+    workingStaffMembers = [];
+    workingLeaveRequests = [];
+    workingDelegations = [];
   },
 };

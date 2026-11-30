@@ -315,7 +315,9 @@ export async function initiateWorkerKeycloakLogin(options?: {
     process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID ||
     'hec-worker-portal';
   const redirectUri =
-    options?.redirectUri || `${window.location.origin}/callback`;
+    options?.redirectUri ||
+    process.env.NEXT_PUBLIC_KEYCLOAK_REDIRECT_URI ||
+    `${window.location.origin}/auth/callback`;
 
   const params = new URLSearchParams({
     client_id: clientId,
@@ -342,9 +344,10 @@ export async function exchangeWorkerCodeForToken(
     process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID || 'hec-worker-portal';
   const finalRedirectUri =
     redirectUri ||
+    process.env.NEXT_PUBLIC_KEYCLOAK_REDIRECT_URI ||
     (typeof window !== 'undefined'
-      ? `${window.location.origin}/callback`
-      : 'http://localhost:3002/callback');
+      ? `${window.location.origin}/auth/callback`
+      : 'http://localhost:3002/auth/callback');
 
   const bodyParams = new URLSearchParams({
     grant_type: 'authorization_code',

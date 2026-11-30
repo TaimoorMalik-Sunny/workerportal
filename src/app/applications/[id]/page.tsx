@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, RefreshCw, FileSearch } from 'lucide-react';
+import { ArrowLeft, RefreshCw, FileSearch, Lock } from 'lucide-react';
 import { PortalHeader } from '@/components/layout/PortalHeader';
 import { StickyPersonalComparison } from '@/components/verification/StickyPersonalComparison';
 import {
@@ -15,6 +15,7 @@ import { ConsolidatedCommentsAndActionFooter } from '@/components/verification/C
 import { HECApplication } from '@/types/workflow';
 import { workflowEngine } from '@/services/workflowEngine';
 import { useAppStore } from '@/store/use-app-store';
+import { getStoredUser } from '@/services/auth';
 import { Button } from '@/components/ui/button';
 import { StatusPill } from '@/components/ui/status-pill';
 
@@ -91,6 +92,51 @@ export default function ApplicationDetailPage() {
     };
   }, [params.id]);
 
+  const currentUser = React.useMemo(() => getStoredUser(), []);
+
+  // Determine stage activity for the current effective role
+  const isStageActiveForRole = React.useMemo(() => {
+    if (!application) return false;
+    if (activeRole === 'ROLE_HEC_MANAGER') return true;
+
+    switch (activeRole) {
+      case 'ROLE_HEC_SCRUTINY':
+        return ['PENDING_SCRUTINY', 'IN_SCRUTINY'].includes(
+          application.currentState
+        );
+      case 'ROLE_CONTROLLER_L1':
+        return ['PENDING_CONTROLLER_L1', 'IN_CONTROLLER_L1'].includes(
+          application.currentState
+        );
+      case 'ROLE_CONTROLLER_L2':
+        return ['PENDING_CONTROLLER_L2', 'IN_CONTROLLER_L2'].includes(
+          application.currentState
+        );
+      case 'ROLE_HEC_ATTESTATION':
+        return ['PENDING_ATTESTATION', 'IN_ATTESTATION'].includes(
+          application.currentState
+        );
+      default:
+        return false;
+    }
+  }, [activeRole, application]);
+
+  const isFinalized = React.useMemo(() => {
+    if (!application) return false;
+    return ['ATTESTED_COMPLETED', 'REJECTED', 'TERMINATED'].includes(
+      application.currentState
+    );
+  }, [application]);
+
+  const isAssignedToOtherOfficer = React.useMemo(() => {
+    if (!application || !currentUser) return false;
+    if (!application.assignedUserId) return false;
+    return String(application.assignedUserId) !== String(currentUser.id);
+  }, [application, currentUser]);
+
+  const isReadOnly =
+    isFinalized || isAssignedToOtherOfficer || !isStageActiveForRole;
+
   const handleNadraRefresh = async () => {
     if (!application) return;
     setIsRefreshingNadra(true);
@@ -108,6 +154,10 @@ export default function ApplicationDetailPage() {
     comment: string
   ) => {
     if (!application) return;
+    const officerName = currentUser
+      ? currentUser.full_name || currentUser.username || 'Reviewing Officer'
+      : 'Active Reviewer';
+
     await workflowEngine.saveFieldRemark(application.id, {
       category:
         activeTab === 'SSC'
@@ -124,7 +174,7 @@ export default function ApplicationDetailPage() {
       comment,
       severity: 'discrepancy',
       authorRole: activeRole,
-      authorName: 'Active Reviewer',
+      authorName: officerName,
       stage: application.currentState,
     });
     await loadApplication();
@@ -185,6 +235,7 @@ export default function ApplicationDetailPage() {
         }}
         onNadraRefresh={handleNadraRefresh}
         isRefreshingNadra={isRefreshingNadra}
+        isReadOnly={isReadOnly}
       />
 
       {/* Main Workspace Body */}
@@ -207,6 +258,21 @@ export default function ApplicationDetailPage() {
           </div>
         </div>
 
+        {/* Read-Only Status Banner */}
+        {isReadOnly && (
+          <div className="flex items-center gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs font-medium text-amber-900 shadow-xs">
+            <Lock className="size-4 shrink-0 text-amber-600" />
+            <span>
+              <strong>Read-Only Mode:</strong>{' '}
+              {isFinalized
+                ? `This application is finalized (${application.currentState}). All actions and checklist fields are locked.`
+                : isAssignedToOtherOfficer
+                  ? `This application is currently assigned to ${application.assignedUserName || `Officer #${application.assignedUserId}`}. You can inspect documents in view-only mode.`
+                  : `This application is currently at stage ${application.currentState} (routed to another department). It will become editable when assigned to your queue.`}
+            </span>
+          </div>
+        )}
+
         {/* Document Category Navigation Bar */}
         <CategoryTabBar
           application={application}
@@ -219,6 +285,7 @@ export default function ApplicationDetailPage() {
           <ConsolidatedCommentsAndActionFooter
             application={application}
             onRemarkUpdated={loadApplication}
+            isReadOnly={isReadOnly}
           />
         ) : (
           <div className="space-y-8">
@@ -226,6 +293,7 @@ export default function ApplicationDetailPage() {
               application={application}
               activeTab={activeTab}
               onSaveRemark={handleInlineRemarkSave}
+              isReadOnly={isReadOnly}
             />
 
             {/* Quick access to Comments Trail & Action panel */}
@@ -233,6 +301,7 @@ export default function ApplicationDetailPage() {
               <ConsolidatedCommentsAndActionFooter
                 application={application}
                 onRemarkUpdated={loadApplication}
+                isReadOnly={isReadOnly}
               />
             </div>
           </div>

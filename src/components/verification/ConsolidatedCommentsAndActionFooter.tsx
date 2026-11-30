@@ -40,6 +40,7 @@ import {
 } from '@/types/workflow';
 import { workflowEngine } from '@/services/workflowEngine';
 import { useAppStore } from '@/store/use-app-store';
+import { getStoredUser } from '@/services/auth';
 import {
   Card,
   CardContent,
@@ -63,6 +64,7 @@ import { toast } from '@/components/ui/toast';
 interface ConsolidatedCommentsAndActionFooterProps {
   application: HECApplication;
   onRemarkUpdated: () => void;
+  isReadOnly?: boolean;
 }
 
 interface TabCategoryRemarkGroup {
@@ -91,6 +93,7 @@ interface WorkflowStageHierarchyGroup {
 export function ConsolidatedCommentsAndActionFooter({
   application,
   onRemarkUpdated,
+  isReadOnly = false,
 }: ConsolidatedCommentsAndActionFooterProps) {
   const router = useRouter();
   const { activeRole, dualRoleSubRole } = useAppStore();
@@ -168,11 +171,11 @@ export function ConsolidatedCommentsAndActionFooter({
     degree: 'degree14' | 'degree16',
     key: 'transcript' | 'provisionalCertificate' | 'equivalenceCertificate'
   ) => {
-    if (!isStageActiveForRole) {
+    if (!isStageActiveForRole || isReadOnly) {
       toast.add({
         title: 'Editing Locked',
         description:
-          'You cannot modify document checklist flags while the application is in another stage.',
+          'You cannot modify document checklist flags while in read-only mode or while the application is in another stage.',
         type: 'warning',
       });
       return;
@@ -287,6 +290,17 @@ export function ConsolidatedCommentsAndActionFooter({
     e.preventDefault();
     if (!newRemarkTitle.trim() || !newRemarkComment.trim()) return;
 
+    const storedUser = getStoredUser();
+    const currentOfficerName = storedUser
+      ? (storedUser.full_name || storedUser.username)
+      : (effectiveRole === 'ROLE_HEC_SCRUTINY'
+          ? 'Scrutiny Officer'
+          : effectiveRole === 'ROLE_CONTROLLER_L1'
+            ? 'University Controller (L1)'
+            : effectiveRole === 'ROLE_CONTROLLER_L2'
+              ? 'Controller of Examinations (L2)'
+              : 'HEC Attestation Officer');
+
     await workflowEngine.saveFieldRemark(application.id, {
       category: newRemarkCategory,
       fieldTitle: newRemarkTitle.trim(),
@@ -295,14 +309,7 @@ export function ConsolidatedCommentsAndActionFooter({
       comment: newRemarkComment.trim(),
       severity: newRemarkObserved.trim() ? 'discrepancy' : 'info',
       authorRole: effectiveRole,
-      authorName:
-        effectiveRole === 'ROLE_HEC_SCRUTINY'
-          ? 'Ali Ahmed Qureshi'
-          : effectiveRole === 'ROLE_CONTROLLER_L1'
-            ? 'Dr. Tariq Mehmood (L1)'
-            : effectiveRole === 'ROLE_CONTROLLER_L2'
-              ? 'Prof. Dr. Munir Alam (Controller)'
-              : 'Muhammad Salman Khan (Attestation)',
+      authorName: currentOfficerName,
       stage: application.currentState,
     });
 
@@ -325,19 +332,23 @@ export function ConsolidatedCommentsAndActionFooter({
     setIsTransitioning(true);
 
     try {
+      const storedUser = getStoredUser();
+      const currentActorName = storedUser
+        ? `${storedUser.full_name || storedUser.username}`
+        : (effectiveRole === 'ROLE_HEC_SCRUTINY'
+            ? 'Scrutiny Officer'
+            : effectiveRole === 'ROLE_CONTROLLER_L1'
+              ? 'University Controller (L1)'
+              : effectiveRole === 'ROLE_CONTROLLER_L2'
+                ? 'Controller of Examinations (L2)'
+                : 'HEC Attestation Officer');
+
       const result = await workflowEngine.transitionApplicationState({
         applicationId: application.id,
         action: pendingTransition.action,
         targetState: pendingTransition.targetState,
         actorRole: effectiveRole,
-        actorName:
-          effectiveRole === 'ROLE_HEC_SCRUTINY'
-            ? 'Ali Ahmed Qureshi (Scrutiny Desk)'
-            : effectiveRole === 'ROLE_CONTROLLER_L1'
-              ? 'Dr. Tariq Mehmood (University Controller L1)'
-              : effectiveRole === 'ROLE_CONTROLLER_L2'
-                ? 'Prof. Dr. Munir Alam (Controller of Examinations L2)'
-                : 'Muhammad Salman Khan (HEC Senior Attestation Officer)',
+        actorName: currentActorName,
         comments: transitionReason.trim() || pendingTransition.title,
         rejectionReason: pendingTransition.requiresReason
           ? transitionReason
@@ -398,6 +409,7 @@ export function ConsolidatedCommentsAndActionFooter({
 
   // Determine if a remark can be edited by current user
   const canEditRemark = (remark: FieldRemark): boolean => {
+    if (isReadOnly) return false;
     if (effectiveRole === 'ROLE_HEC_MANAGER') return true;
     if (!isStageActiveForRole) return false;
     if (remark.authorRole === effectiveRole) return true;
@@ -780,7 +792,7 @@ export function ConsolidatedCommentsAndActionFooter({
         roleBadgeText: 'HEC Scrutiny Officer',
         roleBadgeColor:
           'font-orbitron border border-emerald-500/40 bg-emerald-500/20 text-[10px] font-bold text-emerald-300 uppercase',
-        authorDefaultName: 'Ali Ahmed Qureshi (Scrutiny Desk)',
+        authorDefaultName: 'HEC Scrutiny Desk',
         icon: <ShieldCheck className="size-4 text-emerald-400" />,
         tabGroups: scrutinyTabGroups,
         totalRemarks: scrutinyTotalRemarks,
@@ -794,7 +806,7 @@ export function ConsolidatedCommentsAndActionFooter({
         roleBadgeText: 'University Controller L1',
         roleBadgeColor:
           'font-orbitron border border-amber-500/40 bg-amber-500/20 text-[10px] font-bold text-amber-300 uppercase',
-        authorDefaultName: 'Dr. Tariq Mehmood (Examination Branch L1)',
+        authorDefaultName: 'University Controller (Examination Branch L1)',
         icon: <FileBadge className="size-4 text-amber-400" />,
         tabGroups: controllerL1TabGroups,
         totalRemarks: l1TotalRemarks,
@@ -809,7 +821,7 @@ export function ConsolidatedCommentsAndActionFooter({
         roleBadgeText: 'University Controller L2',
         roleBadgeColor:
           'font-orbitron border border-sky-400/40 bg-sky-500/20 text-[10px] font-bold text-sky-300 uppercase',
-        authorDefaultName: 'Prof. Dr. Munir Alam (Controller of Examinations)',
+        authorDefaultName: 'University Controller of Examinations (L2)',
         icon: <CheckSquare className="size-4 text-sky-400" />,
         tabGroups: controllerL2TabGroups,
         totalRemarks: l2TotalRemarks,
@@ -823,7 +835,7 @@ export function ConsolidatedCommentsAndActionFooter({
         roleBadgeText: 'HEC Attestation Officer',
         roleBadgeColor:
           'font-orbitron border border-[#13c2b6]/40 bg-[#13c2b6]/20 text-[10px] font-bold text-[#13c2b6] uppercase',
-        authorDefaultName: 'Muhammad Salman Khan (Attestation Authority)',
+        authorDefaultName: 'HEC Attestation Authority',
         icon: <QrCode className="size-4 text-[#13c2b6]" />,
         tabGroups: attestationTabGroups,
         totalRemarks: attestationTotalRemarks,
@@ -1066,15 +1078,16 @@ export function ConsolidatedCommentsAndActionFooter({
                 </div>
 
                 <div className="space-y-2.5 text-xs">
-                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-transparent p-2 transition-colors hover:border-slate-200 hover:bg-white">
+                  <label className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-slate-200 hover:bg-white'}`}>
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
                         checked={checklist.degree14.transcript}
+                        disabled={isReadOnly || !isStageActiveForRole}
                         onChange={() =>
                           handleChecklistToggle('degree14', 'transcript')
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
                       />
                       <span className="font-medium text-slate-800">
                         Transcript
@@ -1091,18 +1104,19 @@ export function ConsolidatedCommentsAndActionFooter({
                     )}
                   </label>
 
-                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-transparent p-2 transition-colors hover:border-slate-200 hover:bg-white">
+                  <label className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-slate-200 hover:bg-white'}`}>
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
                         checked={checklist.degree14.provisionalCertificate}
+                        disabled={isReadOnly || !isStageActiveForRole}
                         onChange={() =>
                           handleChecklistToggle(
                             'degree14',
                             'provisionalCertificate'
                           )
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
                       />
                       <span className="font-medium text-slate-800">
                         Provisional Certificate
@@ -1119,18 +1133,19 @@ export function ConsolidatedCommentsAndActionFooter({
                     )}
                   </label>
 
-                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-transparent p-2 transition-colors hover:border-slate-200 hover:bg-white">
+                  <label className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-slate-200 hover:bg-white'}`}>
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
                         checked={checklist.degree14.equivalenceCertificate}
+                        disabled={isReadOnly || !isStageActiveForRole}
                         onChange={() =>
                           handleChecklistToggle(
                             'degree14',
                             'equivalenceCertificate'
                           )
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
                       />
                       <span className="font-medium text-slate-800">
                         Equivalence Certificate of HEC
@@ -1219,15 +1234,16 @@ export function ConsolidatedCommentsAndActionFooter({
                 </div>
 
                 <div className="space-y-2.5 text-xs">
-                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-transparent p-2 transition-colors hover:border-emerald-200 hover:bg-white">
+                  <label className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-emerald-200 hover:bg-white'}`}>
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
                         checked={checklist.degree16.transcript}
+                        disabled={isReadOnly || !isStageActiveForRole}
                         onChange={() =>
                           handleChecklistToggle('degree16', 'transcript')
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
                       />
                       <span className="font-medium text-slate-800">
                         Official University Transcript
@@ -1244,18 +1260,19 @@ export function ConsolidatedCommentsAndActionFooter({
                     )}
                   </label>
 
-                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-transparent p-2 transition-colors hover:border-emerald-200 hover:bg-white">
+                  <label className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-emerald-200 hover:bg-white'}`}>
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
                         checked={checklist.degree16.provisionalCertificate}
+                        disabled={isReadOnly || !isStageActiveForRole}
                         onChange={() =>
                           handleChecklistToggle(
                             'degree16',
                             'provisionalCertificate'
                           )
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
                       />
                       <span className="font-medium text-slate-800">
                         Convocation Degree Parchment / Provisional
@@ -1272,18 +1289,19 @@ export function ConsolidatedCommentsAndActionFooter({
                     )}
                   </label>
 
-                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-transparent p-2 transition-colors hover:border-emerald-200 hover:bg-white">
+                  <label className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-emerald-200 hover:bg-white'}`}>
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
                         checked={checklist.degree16.equivalenceCertificate}
+                        disabled={isReadOnly || !isStageActiveForRole}
                         onChange={() =>
                           handleChecklistToggle(
                             'degree16',
                             'equivalenceCertificate'
                           )
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
                       />
                       <span className="font-medium text-slate-800">
                         Equivalence Certificate of HEC
@@ -1430,7 +1448,7 @@ export function ConsolidatedCommentsAndActionFooter({
             </div>
           </div>
 
-          {isStageActiveForRole && (
+          {isStageActiveForRole && !isReadOnly && (
             <Button
               size="sm"
               onClick={() => setIsAddModalOpen(true)}
@@ -1585,14 +1603,13 @@ export function ConsolidatedCommentsAndActionFooter({
 
         {/* Dynamic Buttons Based on Effective Role & Active Stage */}
         <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
-          {!isStageActiveForRole ? (
+          {!isStageActiveForRole || isReadOnly ? (
             <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900">
               <AlertTriangle className="size-4 shrink-0 text-amber-600" />
               <span>
-                Stage Completed: This application is currently at phase{' '}
-                <strong>{application.currentState}</strong>. Editing and
-                approval actions are restricted for your role until returned to
-                your queue.
+                Read-Only Mode: This application is currently at phase{' '}
+                <strong>{application.currentState}</strong>. Editing,
+                checklist changes, and approval actions are restricted until assigned to your queue.
               </span>
             </div>
           ) : (

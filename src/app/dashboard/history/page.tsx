@@ -18,6 +18,7 @@ import { PortalSidebar } from '@/components/layout/PortalSidebar';
 import { workflowEngine } from '@/services/workflowEngine';
 import { HECApplication, DashboardMetrics } from '@/types/workflow';
 import { useAppStore } from '@/store/use-app-store';
+import { getStoredUser } from '@/services/auth';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -57,11 +58,90 @@ export default function DashboardHistoryPage() {
     };
   }, [activeRole]);
 
+  const currentUser = React.useMemo(() => getStoredUser(), []);
+
+  // Filter applications to cases involving the currently logged-in officer
+  const myApplications = React.useMemo(() => {
+    if (!currentUser) return applications;
+    const currentUserId = String(currentUser.id);
+    const currentName = (
+      currentUser.full_name ||
+      currentUser.username ||
+      ''
+    ).toLowerCase();
+
+    return applications.filter((app) => {
+      // 1. Assigned to current user
+      if (app.assignedUserId && String(app.assignedUserId) === currentUserId) {
+        return true;
+      }
+      if (
+        app.assignedUserName &&
+        app.assignedUserName.toLowerCase().includes(currentName)
+      ) {
+        return true;
+      }
+      // 2. Remarks authored by current user
+      if (
+        app.remarks.some(
+          (r) =>
+            r.authorName.toLowerCase().includes(currentName) ||
+            r.authorRole === activeRole
+        )
+      ) {
+        return true;
+      }
+      // 3. Audit trail actions taken by current user
+      if (
+        app.auditTrail.some(
+          (a) =>
+            a.authorName.toLowerCase().includes(currentName) ||
+            a.authorRole === activeRole
+        )
+      ) {
+        return true;
+      }
+      // Fallback: if user is HEC Manager, show all
+      if (activeRole === 'ROLE_HEC_MANAGER') {
+        return true;
+      }
+      return false;
+    });
+  }, [applications, currentUser, activeRole]);
+
+  // Dynamically compute KPI metrics from officer's handled cases
+  const historyMetrics = React.useMemo(() => {
+    const totalHandled = myApplications.length;
+    const attestedCount = myApplications.filter(
+      (a) =>
+        a.currentState === 'ATTESTED_COMPLETED' ||
+        a.semanticStatus.toLowerCase() === 'completed'
+    ).length;
+    const nadraVerifiedCount = myApplications.filter(
+      (a) => a.nadraData?.verificationStatus === 'VERIFIED'
+    ).length;
+    const nadraPct =
+      totalHandled > 0
+        ? Math.round((nadraVerifiedCount / totalHandled) * 100)
+        : 100;
+    const flaggedRemarksCount = myApplications.reduce(
+      (acc, a) => acc + (a.remarks?.length || 0),
+      0
+    );
+
+    return {
+      totalHandled,
+      attestedCount,
+      nadraPct,
+      flaggedRemarksCount,
+    };
+  }, [myApplications]);
+
   // Filter archived & historical cases
   const filteredCases = React.useMemo(() => {
-    if (!searchTerm.trim()) return applications;
+    if (!searchTerm.trim()) return myApplications;
     const q = searchTerm.toLowerCase();
-    return applications.filter((app) => {
+    return myApplications.filter((app) => {
       return (
         app.id.toLowerCase().includes(q) ||
         app.trackingNumber.toLowerCase().includes(q) ||
@@ -70,7 +150,7 @@ export default function DashboardHistoryPage() {
         app.targetDegreeTitle.toLowerCase().includes(q)
       );
     });
-  }, [applications, searchTerm]);
+  }, [myApplications, searchTerm]);
 
   return (
     <div className="flex min-h-screen flex-col bg-[#ffffff] text-slate-900">
@@ -86,15 +166,15 @@ export default function DashboardHistoryPage() {
               <div className="flex items-center gap-2">
                 <History className="size-5 text-[#13c2b6]" />
                 <h1 className="font-orbitron text-xl font-bold tracking-tight text-[#000000] sm:text-2xl">
-                  Applications History & National Archives
+                  My Action History & Audit Log
                 </h1>
                 <Badge className="border-[#13c2b6]/30 bg-[#13c2b6]/10 font-mono text-[11px] font-semibold text-[#009588]">
-                  Audit Trail
+                  Officer Audit Trail
                 </Badge>
               </div>
               <p className="text-xs font-medium text-[#666666] sm:text-sm">
-                Permanent repository of attested degrees, controller gazette
-                approvals, and issued QR verification tickets
+                Permanent repository of cases, gazette reviews, and attestation
+                actions performed under your account
               </p>
             </div>
 
@@ -115,52 +195,52 @@ export default function DashboardHistoryPage() {
             <Card className="cega-panel-shadow rounded-2xl border border-[#e5e5e5] bg-[#ffffff] p-4.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#666666]">
                 <Award className="size-4 text-[#13c2b6]" />
-                <span className="font-orbitron">Total Attested</span>
+                <span className="font-orbitron">Cases Handled</span>
               </div>
               <div className="font-orbitron mt-2 text-2xl font-bold text-[#000000] tabular-nums">
-                1,428
+                {historyMetrics.totalHandled}
               </div>
               <p className="font-orbitron text-[10px] font-bold text-[#009588]">
-                Official stamps embedded
+                Assigned & reviewed by me
               </p>
             </Card>
 
             <Card className="cega-panel-shadow rounded-2xl border border-[#e5e5e5] bg-[#ffffff] p-4.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#666666]">
                 <ShieldCheck className="size-4 text-[#27b2d7]" />
-                <span className="font-orbitron">NADRA Verified</span>
+                <span className="font-orbitron">Attested & Passed</span>
               </div>
               <div className="font-orbitron mt-2 text-2xl font-bold text-[#000000] tabular-nums">
-                100%
+                {historyMetrics.attestedCount}
               </div>
               <p className="font-orbitron text-[10px] font-bold text-[#173e81]">
-                Zero biometric bypasses
+                Attestation completed
               </p>
             </Card>
 
             <Card className="cega-panel-shadow rounded-2xl border border-[#e5e5e5] bg-[#ffffff] p-4.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#666666]">
                 <Building className="size-4 text-[#87cbde]" />
-                <span className="font-orbitron">Universities Linked</span>
+                <span className="font-orbitron">NADRA Verified</span>
               </div>
               <div className="font-orbitron mt-2 text-2xl font-bold text-[#000000] tabular-nums">
-                148
+                {historyMetrics.nadraPct}%
               </div>
               <p className="font-orbitron text-[10px] font-bold text-[#0d2a55]">
-                HEDI Gazette Integration
+                Citizen biometric match
               </p>
             </Card>
 
             <Card className="cega-panel-shadow rounded-2xl border border-[#e5e5e5] bg-[#ffffff] p-4.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#666666]">
                 <Calendar className="size-4 text-[#fcbb00]" />
-                <span className="font-orbitron">Avg SLA Time</span>
+                <span className="font-orbitron">Remarks Logged</span>
               </div>
               <div className="font-orbitron mt-2 text-2xl font-bold text-[#000000] tabular-nums">
-                2.4 Days
+                {historyMetrics.flaggedRemarksCount}
               </div>
               <p className="font-orbitron text-[10px] font-bold text-[#f05100]">
-                Under 48-72h standard
+                Observations recorded
               </p>
             </Card>
           </div>
