@@ -4,11 +4,14 @@ import * as React from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Loader2, ShieldCheck, AlertCircle, ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { exchangeKeycloakCodeForToken } from '@/lib/keycloak';
+import { exchangeKeycloakCodeForToken, getPKCECodeVerifier } from '@/lib/keycloak';
+import { mapRoleSlugToWorkflowRole } from '@/services/auth';
+import { useAppStore } from '@/store/use-app-store';
 
 function WorkerAuthCallbackContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { setActiveRole } = useAppStore();
 
   const code = searchParams.get('code');
   const errorParam = searchParams.get('error');
@@ -37,18 +40,13 @@ function WorkerAuthCallbackContent() {
       }
 
       try {
-        // 1. Retrieve code_verifier from sessionStorage or cookie
-        let verifier: string | undefined;
-        try {
-          verifier = sessionStorage.getItem('kc_code_verifier') || undefined;
-        } catch {
-          // ignore
-        }
-        if (!verifier && typeof document !== 'undefined') {
-          const match = document.cookie.match(/(?:^|;\s*)kc_code_verifier=([^;]*)/);
-          if (match) {
-            verifier = decodeURIComponent(match[1]);
-          }
+        // 1. Retrieve code_verifier from helper (checks sessionStorage, localStorage, cookies)
+        const verifier = getPKCECodeVerifier();
+
+        if (!verifier) {
+          throw new Error(
+            'PKCE code verifier is missing. Please return to the login page and sign in again.'
+          );
         }
 
         setStatusMessage('Exchanging authorization code for Keycloak token...');
@@ -115,10 +113,15 @@ function WorkerAuthCallbackContent() {
           document.cookie = `KEYCLOAK_TOKEN=${encodeURIComponent(accessToken)}; path=/; max-age=${maxAge}; SameSite=Lax`;
         }
 
+        // 4. Map worker role (e.g. Controller L1, Attestation, Scrutiny) and set active role
+        const roles = backendData.data?.user?.roles || [];
+        const { roleType, targetPath } = mapRoleSlugToWorkflowRole(roles);
+        setActiveRole(roleType);
+
         if (isCancelled) return;
 
-        // Determine destination
-        let returnUrl = '/dashboard';
+        // Determine destination (default to role workspace e.g. /dashboard/controller-l1)
+        let destination = targetPath;
         if (state) {
           try {
             const decoded = decodeURIComponent(state);
@@ -126,16 +129,29 @@ function WorkerAuthCallbackContent() {
               decoded.startsWith('/') &&
               !decoded.startsWith('//') &&
               !decoded.startsWith('/login') &&
-              !decoded.startsWith('/auth')
+              !decoded.startsWith('/auth') &&
+              decoded !== '/dashboard'
             ) {
-              returnUrl = decoded;
+              destination = decoded;
             }
           } catch {
             // ignore
           }
         }
 
-        router.replace(returnUrl);
+        // Clean up PKCE verifiers
+        try {
+          sessionStorage.removeItem('kc_code_verifier');
+          sessionStorage.removeItem('kc_worker_verifier');
+          localStorage.removeItem('kc_code_verifier');
+          localStorage.removeItem('kc_worker_verifier');
+        } catch {
+          // ignore
+        }
+        document.cookie = 'kc_code_verifier=; path=/; max-age=0; SameSite=Lax';
+        document.cookie = 'kc_worker_verifier=; path=/; max-age=0; SameSite=Lax';
+
+        router.replace(destination);
       } catch (err: unknown) {
         if (isCancelled) return;
         const msg = err instanceof Error ? err.message : 'Authentication failed';
@@ -148,7 +164,7 @@ function WorkerAuthCallbackContent() {
     return () => {
       isCancelled = true;
     };
-  }, [code, errorParam, errorDesc, state, router]);
+  }, [code, errorParam, errorDesc, state, router, setActiveRole]);
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 py-12 text-white">

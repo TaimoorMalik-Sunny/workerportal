@@ -7,6 +7,7 @@ import {
   exchangeWorkerCodeForToken,
   authenticateWorkerWithToken,
   mapRoleSlugToWorkflowRole,
+  getWorkerPKCEVerifier,
 } from '@/services/auth';
 import { useAppStore } from '@/store/use-app-store';
 
@@ -42,14 +43,8 @@ function WorkerCallbackContent() {
 
     const processAuth = async () => {
       try {
-        // Retrieve code verifier from sessionStorage or cookie
-        let verifier = sessionStorage.getItem('kc_worker_verifier');
-        if (!verifier) {
-          const match = document.cookie.match(
-            /(?:^|; )kc_worker_verifier=([^;]*)/
-          );
-          verifier = match ? decodeURIComponent(match[1]) : '';
-        }
+        // Retrieve code verifier from sessionStorage, localStorage, or cookie
+        const verifier = getWorkerPKCEVerifier();
 
         if (!verifier) {
           throw new Error(
@@ -99,10 +94,22 @@ function WorkerCallbackContent() {
         }
 
         // Clean up verifier
-        sessionStorage.removeItem('kc_worker_verifier');
-        sessionStorage.removeItem('kc_worker_return_url');
+        try {
+          sessionStorage.removeItem('kc_worker_verifier');
+          sessionStorage.removeItem('kc_code_verifier');
+          sessionStorage.removeItem('kc_worker_return_url');
+          sessionStorage.removeItem('kc_return_url');
+          localStorage.removeItem('kc_worker_verifier');
+          localStorage.removeItem('kc_code_verifier');
+          localStorage.removeItem('kc_worker_return_url');
+          localStorage.removeItem('kc_return_url');
+        } catch {
+          // ignore
+        }
         document.cookie =
           'kc_worker_verifier=; path=/; max-age=0; SameSite=Lax';
+        document.cookie =
+          'kc_code_verifier=; path=/; max-age=0; SameSite=Lax';
 
         setTimeout(() => {
           router.push(destination);

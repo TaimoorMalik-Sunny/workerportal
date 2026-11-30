@@ -290,6 +290,37 @@ export function getKeycloakWorkerIssuerUrl(): string {
   return `${baseUrl}/realms/${realm}`;
 }
 
+export function getWorkerPKCEVerifier(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+
+  try {
+    const sVal =
+      sessionStorage.getItem('kc_worker_verifier') ||
+      sessionStorage.getItem('kc_code_verifier');
+    if (sVal) return sVal;
+  } catch {
+    // ignore
+  }
+
+  try {
+    const lVal =
+      localStorage.getItem('kc_worker_verifier') ||
+      localStorage.getItem('kc_code_verifier');
+    if (lVal) return lVal;
+  } catch {
+    // ignore
+  }
+
+  if (typeof document !== 'undefined') {
+    const match = document.cookie.match(
+      /(?:^|;\s*)(?:kc_worker_verifier|kc_code_verifier)=([^;]*)/
+    );
+    if (match) return decodeURIComponent(match[1]);
+  }
+
+  return undefined;
+}
+
 export async function initiateWorkerKeycloakLogin(options?: {
   callbackUrl?: string;
   clientId?: string;
@@ -301,10 +332,24 @@ export async function initiateWorkerKeycloakLogin(options?: {
   const verifier = generateRandomString(64);
   const challenge = await generateCodeChallenge(verifier);
 
+  // Store in cookies with path=/
   document.cookie = `kc_worker_verifier=${encodeURIComponent(verifier)}; path=/; max-age=600; SameSite=Lax`;
+  document.cookie = `kc_code_verifier=${encodeURIComponent(verifier)}; path=/; max-age=600; SameSite=Lax`;
+
   try {
     sessionStorage.setItem('kc_worker_verifier', verifier);
+    sessionStorage.setItem('kc_code_verifier', verifier);
     sessionStorage.setItem('kc_worker_return_url', callbackUrl);
+    sessionStorage.setItem('kc_return_url', callbackUrl);
+  } catch {
+    // ignore
+  }
+
+  try {
+    localStorage.setItem('kc_worker_verifier', verifier);
+    localStorage.setItem('kc_code_verifier', verifier);
+    localStorage.setItem('kc_worker_return_url', callbackUrl);
+    localStorage.setItem('kc_return_url', callbackUrl);
   } catch {
     // ignore
   }
@@ -336,7 +381,7 @@ export async function initiateWorkerKeycloakLogin(options?: {
 
 export async function exchangeWorkerCodeForToken(
   code: string,
-  codeVerifier: string,
+  codeVerifier?: string,
   redirectUri?: string
 ): Promise<{ success: boolean; accessToken?: string; error?: string }> {
   const issuerUrl = getKeycloakWorkerIssuerUrl();
@@ -349,12 +394,23 @@ export async function exchangeWorkerCodeForToken(
       ? `${window.location.origin}/auth/callback`
       : 'http://localhost:3002/auth/callback');
 
+  const resolvedVerifier =
+    codeVerifier || getWorkerPKCEVerifier() || '';
+
+  if (!resolvedVerifier) {
+    return {
+      success: false,
+      error:
+        'PKCE code verifier is missing. Please initiate login again from the login page.',
+    };
+  }
+
   const bodyParams = new URLSearchParams({
     grant_type: 'authorization_code',
     client_id: clientId,
     code,
     redirect_uri: finalRedirectUri,
-    code_verifier: codeVerifier,
+    code_verifier: resolvedVerifier,
   });
 
   try {
