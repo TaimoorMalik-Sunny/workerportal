@@ -118,3 +118,7 @@ Backend assignment/eligibility and read-only dossier-open guards are locally imp
 ### Existing IAM role compatibility — 2026-12-02
 
 The confirmed existing Keycloak role spelling scruitiny maps to the scrutiny workspace. Unknown roles still fail routing. Backend accepts the confirmed attestation/scruitiny portal membership labels but still requires explicit action permissions and task assignment. CP-1B progress and remaining setup are recorded in ../../hec-backend/docs/CP1B_PROGRESS.md.
+
+## 2026-12-08: Worker Portal private IP deployment authentication
+
+The browser uses native Web Crypto SHA-256 when SubtleCrypto is available and the pinned @noble/hashes SHA-256 implementation otherwise, retaining S256 PKCE and secure getRandomValues for verifier and state. This supports internal HTTP QA without changing the OIDC flow or role mapping; production requires HTTPS to protect credentials and tokens. Protected-page redirects use NEXT_PUBLIC_APP_URL where configured. Live VM acceptance remains pending.

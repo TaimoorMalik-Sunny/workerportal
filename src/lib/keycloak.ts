@@ -61,13 +61,13 @@ export function generateRandomString(length = 64): string {
     .slice(0, length);
 }
 export async function generateCodeChallenge(verifier: string): Promise<string> {
-  if (!globalThis.crypto?.subtle)
-    throw new Error('PKCE requires HTTPS or localhost.');
-  const hash = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(verifier)
-  );
-  return btoa(String.fromCharCode(...new Uint8Array(hash)))
+  const bytes = new TextEncoder().encode(verifier);
+  // SubtleCrypto is unavailable on private HTTP QA origins. Keep S256
+  // with a local SHA-256 implementation; never use plain PKCE.
+  const hash = globalThis.crypto?.subtle
+    ? new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+    : (await import('@noble/hashes/sha2.js')).sha256(bytes);
+  return btoa(String.fromCharCode(...hash))
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '');

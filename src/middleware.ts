@@ -19,7 +19,10 @@ export function middleware(request: NextRequest) {
       (prefix !== '/' && pathname.startsWith(prefix + '/'))
   );
   if (protectedPage && !valid) {
-    const login = new URL('/login', request.url);
+    const login = new URL(
+      '/login',
+      process.env.NEXT_PUBLIC_APP_URL || request.url
+    );
     login.searchParams.set('callbackUrl', pathname + search);
     login.searchParams.set('error', 'Please sign in to continue.');
     const response = NextResponse.redirect(login);
