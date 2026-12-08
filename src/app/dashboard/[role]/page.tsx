@@ -13,6 +13,8 @@ import { ROLE_PROFILES } from '@/config/roles';
 import { RoleType, HECApplication, DashboardMetrics } from '@/types/workflow';
 import { workflowEngine } from '@/services/workflowEngine';
 import { Badge } from '@/components/ui/badge';
+import { getStoredUser, WorkerUser } from '@/services/auth';
+import { Building2 } from 'lucide-react';
 
 // Map slug variants to canonical RoleType
 const ROLE_SLUG_MAP: Record<string, RoleType> = {
@@ -55,7 +57,15 @@ export default function RoleDashboardPage() {
 
   const [applications, setApplications] = React.useState<HECApplication[]>([]);
   const [metrics, setMetrics] = React.useState<DashboardMetrics | null>(null);
-  const [isLoading, setIsLoading] = React.useState(true);
+  const [isMetricsLoading, setIsMetricsLoading] = React.useState(true);
+  const [isTableLoading, setIsTableLoading] = React.useState(true);
+  const [universities, setUniversities] = React.useState<
+    Array<{ id: string; name: string; short_code: string }>
+  >([]);
+  const [selectedUniversityId, setSelectedUniversityId] =
+    React.useState<string>('');
+  const [isUniReady, setIsUniReady] = React.useState(false);
+  const [currentUser, setCurrentUser] = React.useState<WorkerUser | null>(null);
 
   // If role is manager, redirect to the rich manager workspace
   React.useEffect(() => {
@@ -66,33 +76,117 @@ export default function RoleDashboardPage() {
     }
   }, [matchedRole, activeRole, setActiveRole, router]);
 
-  const effectiveRole: RoleType =
-    activeRole === 'ROLE_DUAL_STAFF' ? dualRoleSubRole : activeRole;
-
+  // Load universities and initialize user & selected university
   React.useEffect(() => {
     let isMounted = true;
-    Promise.all([
-      workflowEngine.getTasksByRole(effectiveRole),
-      workflowEngine.getDashboardMetrics(effectiveRole),
-    ])
-      .then(([apps, kpis]) => {
-        if (isMounted) {
-          setApplications(apps);
-          setMetrics(kpis);
-          setIsLoading(false);
+    const user = getStoredUser();
+    setCurrentUser(user);
+
+    workflowEngine
+      .getUniversities(
+        matchedRole === 'ROLE_CONTROLLER_L1' ||
+          matchedRole === 'ROLE_CONTROLLER_L2'
+      )
+      .then((list) => {
+        if (!isMounted) return;
+        setUniversities(list);
+
+        // HEC officers see the national queue by default; backend enforces controller scope.
+        if (
+          matchedRole === 'ROLE_HEC_SCRUTINY' ||
+          matchedRole === 'ROLE_HEC_ATTESTATION' ||
+          matchedRole === 'ROLE_DUAL_STAFF'
+        ) {
+          setSelectedUniversityId('');
+          return;
+        }
+        const storedUniId = localStorage.getItem('hec_selected_university_id');
+        if (storedUniId && list.some((u) => u.id === storedUniId)) {
+          setSelectedUniversityId(storedUniId);
+        } else if (
+          user?.university_id &&
+          list.some((u) => u.id === user.university_id)
+        ) {
+          setSelectedUniversityId(user.university_id);
+        } else if (list.length > 0) {
+          setSelectedUniversityId(list[0].id);
         }
       })
-      .catch((err) => {
-        console.error('Error fetching role dashboard data:', err);
+      .finally(() => {
         if (isMounted) {
-          setIsLoading(false);
+          setIsUniReady(true);
         }
       });
 
     return () => {
       isMounted = false;
     };
-  }, [effectiveRole]);
+  }, [matchedRole]);
+
+  const effectiveRole: RoleType =
+    activeRole === 'ROLE_DUAL_STAFF' ? dualRoleSubRole : activeRole;
+
+  const requestSeqRef = React.useRef(0);
+
+  const loadData = React.useCallback(() => {
+    if (!isUniReady) return () => {};
+
+    const seq = ++requestSeqRef.current;
+    setIsMetricsLoading(true);
+    setIsTableLoading(true);
+
+    workflowEngine
+      .getTasksByRole(
+        effectiveRole,
+        undefined,
+        selectedUniversityId || undefined
+      )
+      .then((apps) => {
+        if (requestSeqRef.current === seq) {
+          setApplications(apps);
+          setIsTableLoading(false);
+        }
+      })
+      .catch((err) => {
+        console.error('Error fetching table applications:', err);
+        if (requestSeqRef.current === seq) {
+          setIsTableLoading(false);
+        }
+      });
+
+    workflowEngine
+      .getDashboardMetrics(effectiveRole, selectedUniversityId || undefined)
+      .then((kpis) => {
+        if (requestSeqRef.current === seq) {
+          setMetrics(kpis);
+          setIsMetricsLoading(false);
+        }
+      })
+      .catch((err) => {
+        console.error('Error fetching dashboard metrics:', err);
+        if (requestSeqRef.current === seq) {
+          setIsMetricsLoading(false);
+        }
+      });
+
+    return () => {
+      requestSeqRef.current++;
+    };
+  }, [effectiveRole, selectedUniversityId, isUniReady]);
+
+  React.useEffect(() => {
+    const cleanup = loadData();
+    return cleanup;
+  }, [loadData]);
+
+  const handleUniversityChange = (id: string) => {
+    setSelectedUniversityId(id);
+    if (id) {
+      localStorage.setItem('hec_selected_university_id', id);
+    } else {
+      localStorage.removeItem('hec_selected_university_id');
+    }
+  };
 
   const profile = ROLE_PROFILES[effectiveRole] || ROLE_PROFILES[activeRole];
 
@@ -122,13 +216,42 @@ export default function RoleDashboardPage() {
                 {profile.department} — {profile.description}
               </p>
             </div>
-            <div className="flex items-center gap-3">
-              <div className="rounded-xl border border-[#e5e5e5] bg-[#f8fafc] px-3.5 py-2 text-right">
+            <div className="flex flex-wrap items-center gap-3">
+              {/* University Context Selector (from University Module) */}
+              <div className="flex items-center gap-2.5 rounded-xl border border-[#e5e5e5] bg-[#f8fafc] px-3.5 py-2 shadow-sm">
+                <Building2 className="h-4 w-4 shrink-0 text-[#009588]" />
+                <div className="flex flex-col">
+                  <label
+                    htmlFor="university-context-select"
+                    className="text-[10px] font-bold tracking-wider text-[#666666] uppercase"
+                  >
+                    University
+                  </label>
+                  <select
+                    id="university-context-select"
+                    aria-label="Filter applications by university"
+                    value={selectedUniversityId}
+                    onChange={(e) => handleUniversityChange(e.target.value)}
+                    className="font-orbitron max-w-[210px] cursor-pointer truncate bg-transparent pr-1 text-xs font-bold text-[#000000] outline-none sm:max-w-[260px]"
+                  >
+                    <option value="">All Universities</option>
+                    {universities.map((uni) => (
+                      <option key={uni.id} value={uni.id}>
+                        {uni.name} ({uni.short_code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#e5e5e5] bg-[#f8fafc] px-3.5 py-2 text-right shadow-sm">
                 <span className="block text-[11px] font-semibold text-[#666666] uppercase">
                   Logged In As
                 </span>
                 <span className="font-orbitron text-xs font-bold text-[#000000]">
-                  {profile.defaultUser.name}
+                  {currentUser?.full_name ||
+                    currentUser?.username ||
+                    profile.defaultUser.name}
                 </span>
               </div>
             </div>
@@ -136,7 +259,7 @@ export default function RoleDashboardPage() {
 
           {/* Top KPI Metrics Strip (6 Cards) */}
           <section aria-label="Status Summary Metrics">
-            <KpiStrip metrics={metrics} />
+            <KpiStrip metrics={metrics} isLoading={isMetricsLoading} />
           </section>
 
           {/* Middle Analytics Grid: Assessment Chart & Volume Donut Chart */}
@@ -145,10 +268,13 @@ export default function RoleDashboardPage() {
             className="grid grid-cols-1 gap-6 lg:grid-cols-12"
           >
             <div className="lg:col-span-8">
-              <AssessmentChart metrics={metrics} />
+              <AssessmentChart metrics={metrics} isLoading={isMetricsLoading} />
             </div>
             <div className="lg:col-span-4">
-              <VolumeDonutChart metrics={metrics} />
+              <VolumeDonutChart
+                metrics={metrics}
+                isLoading={isMetricsLoading}
+              />
             </div>
           </section>
 
@@ -156,7 +282,8 @@ export default function RoleDashboardPage() {
           <section aria-label="Recent Applications Queue">
             <ApplicationsTable
               applications={applications}
-              isLoading={isLoading}
+              isLoading={isTableLoading}
+              onRefresh={loadData}
             />
           </section>
         </main>

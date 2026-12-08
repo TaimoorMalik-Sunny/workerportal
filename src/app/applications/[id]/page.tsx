@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, RefreshCw, FileSearch } from 'lucide-react';
+import { ArrowLeft, RefreshCw, FileSearch, Lock } from 'lucide-react';
 import { PortalHeader } from '@/components/layout/PortalHeader';
 import { StickyPersonalComparison } from '@/components/verification/StickyPersonalComparison';
 import {
@@ -12,16 +12,20 @@ import {
 } from '@/components/verification/CategoryTabBar';
 import { DocumentInspectionView } from '@/components/verification/DocumentInspectionView';
 import { ConsolidatedCommentsAndActionFooter } from '@/components/verification/ConsolidatedCommentsAndActionFooter';
-import { HECApplication } from '@/types/workflow';
+import { FieldRemark, HECApplication, RoleType } from '@/types/workflow';
 import { workflowEngine } from '@/services/workflowEngine';
 import { useAppStore } from '@/store/use-app-store';
+import { getStoredUser } from '@/services/auth';
 import { Button } from '@/components/ui/button';
 import { StatusPill } from '@/components/ui/status-pill';
 
 export default function ApplicationDetailPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
-  const { activeRole } = useAppStore();
+  const { activeRole, dualRoleSubRole } = useAppStore();
+
+  const effectiveRole: RoleType =
+    activeRole === 'ROLE_DUAL_STAFF' ? dualRoleSubRole : activeRole;
 
   const [application, setApplication] = React.useState<HECApplication | null>(
     null
@@ -91,6 +95,52 @@ export default function ApplicationDetailPage() {
     };
   }, [params.id]);
 
+  const currentUser = React.useMemo(() => getStoredUser(), []);
+
+  const isFinalized = React.useMemo(() => {
+    if (!application) return false;
+    return ['ATTESTED_COMPLETED', 'REJECTED', 'TERMINATED'].includes(
+      application.currentState
+    );
+  }, [application]);
+
+  // Determine stage activity for the current effective role
+  const isStageActiveForRole = React.useMemo(() => {
+    if (!application || isFinalized) return false;
+    if (effectiveRole === 'ROLE_HEC_MANAGER') return true;
+
+    switch (effectiveRole) {
+      case 'ROLE_HEC_SCRUTINY':
+        return ['PENDING_SCRUTINY', 'IN_SCRUTINY'].includes(
+          application.currentState
+        );
+      case 'ROLE_CONTROLLER_L1':
+        return ['PENDING_CONTROLLER_L1', 'IN_CONTROLLER_L1'].includes(
+          application.currentState
+        );
+      case 'ROLE_CONTROLLER_L2':
+        return ['PENDING_CONTROLLER_L2', 'IN_CONTROLLER_L2'].includes(
+          application.currentState
+        );
+      case 'ROLE_HEC_ATTESTATION':
+        return ['PENDING_ATTESTATION', 'IN_ATTESTATION'].includes(
+          application.currentState
+        );
+      default:
+        return false;
+    }
+  }, [effectiveRole, application, isFinalized]);
+
+  const isAssignedToOtherOfficer = React.useMemo(() => {
+    if (!application || !currentUser) return false;
+    if (effectiveRole === 'ROLE_HEC_MANAGER') return false;
+    if (!application.assignedUserId) return false;
+    return String(application.assignedUserId) !== String(currentUser.id);
+  }, [application, currentUser, effectiveRole]);
+
+  const isReadOnly =
+    isFinalized || isAssignedToOtherOfficer || !isStageActiveForRole;
+
   const handleNadraRefresh = async () => {
     if (!application) return;
     setIsRefreshingNadra(true);
@@ -105,28 +155,48 @@ export default function ApplicationDetailPage() {
   const handleInlineRemarkSave = async (
     fieldTitle: string,
     claimedVal: string,
-    comment: string
+    comment: string,
+    remarkId?: string,
+    categoryOverride?: FieldRemark['category']
   ) => {
     if (!application) return;
+    const officerName = currentUser
+      ? currentUser.full_name || currentUser.username || 'Reviewing Officer'
+      : 'Active Reviewer';
+
+    const category: FieldRemark['category'] =
+      categoryOverride ||
+      (activeTab === 'SSC'
+        ? 'SSC Certificate'
+        : activeTab === 'HSSC'
+          ? 'HSSC Certificate'
+          : activeTab === 'DEGREE_14'
+            ? 'Degree (14 Year)'
+            : activeTab === 'DEGREE_16'
+              ? 'Degree (16 Year)'
+              : 'Personal Details');
+
     await workflowEngine.saveFieldRemark(application.id, {
-      category:
-        activeTab === 'SSC'
-          ? 'SSC Certificate'
-          : activeTab === 'HSSC'
-            ? 'HSSC Certificate'
-            : activeTab === 'DEGREE_14'
-              ? 'Degree (14 Year)'
-              : activeTab === 'DEGREE_16'
-                ? 'Degree (16 Year)'
-                : 'Personal Details',
+      id: remarkId,
+      category,
       fieldTitle,
       claimedValue: claimedVal,
       comment,
       severity: 'discrepancy',
-      authorRole: activeRole,
-      authorName: 'Active Reviewer',
+      authorRole: effectiveRole,
+      authorName: officerName,
       stage: application.currentState,
     });
+    await loadApplication();
+  };
+
+  const handleInlineRemarkDelete = async (remarkId: string) => {
+    if (!application) return;
+    await workflowEngine.deleteFieldRemark(
+      application.id,
+      remarkId,
+      effectiveRole
+    );
     await loadApplication();
   };
 
@@ -137,7 +207,7 @@ export default function ApplicationDetailPage() {
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8">
           <RefreshCw className="size-8 animate-spin text-[#13c2b6]" />
           <p className="text-sm font-medium text-[#666666]">
-            Retrieving candidate dossier from Synapark human-task store...
+            Retrieving candidate dossier from WIRE human-task store...
           </p>
         </div>
       </div>
@@ -176,15 +246,20 @@ export default function ApplicationDetailPage() {
       {/* Sticky Personal Comparison Cards (Persistent Across Scroll) */}
       <StickyPersonalComparison
         application={application}
-        onAddRemark={(field, claim, comment) => {
+        onAddRemark={(field, claim, comment, remarkId) =>
           handleInlineRemarkSave(
             field,
             claim,
-            comment || `Observation flagged on ${field}: Claimed "${claim}"`
-          );
-        }}
+            comment || `Observation flagged on ${field}: Claimed "${claim}"`,
+            remarkId,
+            'Personal Details'
+          )
+        }
+        onDeleteRemark={handleInlineRemarkDelete}
+        effectiveRole={effectiveRole}
         onNadraRefresh={handleNadraRefresh}
         isRefreshingNadra={isRefreshingNadra}
+        isReadOnly={isReadOnly}
       />
 
       {/* Main Workspace Body */}
@@ -207,6 +282,21 @@ export default function ApplicationDetailPage() {
           </div>
         </div>
 
+        {/* Read-Only Status Banner */}
+        {isReadOnly && (
+          <div className="flex items-center gap-2.5 rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs font-medium text-amber-900 shadow-xs">
+            <Lock className="size-4 shrink-0 text-amber-600" />
+            <span>
+              <strong>Read-Only Mode:</strong>{' '}
+              {isFinalized
+                ? `This application is finalized (${application.currentState}). All actions and checklist fields are locked.`
+                : isAssignedToOtherOfficer
+                  ? `This application is currently assigned to ${application.assignedUserName || `Officer #${application.assignedUserId}`}. You can inspect documents in view-only mode.`
+                  : `This application is currently at stage ${application.currentState} (routed to another department). It will become editable when assigned to your queue.`}
+            </span>
+          </div>
+        )}
+
         {/* Document Category Navigation Bar */}
         <CategoryTabBar
           application={application}
@@ -219,13 +309,29 @@ export default function ApplicationDetailPage() {
           <ConsolidatedCommentsAndActionFooter
             application={application}
             onRemarkUpdated={loadApplication}
+            isReadOnly={isReadOnly}
           />
         ) : (
           <div className="space-y-8">
+            {application.uploadedDocuments?.some(
+              (doc) => doc.storageDisk === 'minio'
+            ) && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900"
+              >
+                <strong>Legacy MinIO documents:</strong> This application
+                contains files from the retired MinIO storage. Those documents
+                are unavailable until migrated or uploaded again to Ceph.
+              </div>
+            )}
             <DocumentInspectionView
               application={application}
               activeTab={activeTab}
               onSaveRemark={handleInlineRemarkSave}
+              onDeleteRemark={handleInlineRemarkDelete}
+              effectiveRole={effectiveRole}
+              isReadOnly={isReadOnly}
             />
 
             {/* Quick access to Comments Trail & Action panel */}
@@ -233,6 +339,7 @@ export default function ApplicationDetailPage() {
               <ConsolidatedCommentsAndActionFooter
                 application={application}
                 onRemarkUpdated={loadApplication}
+                isReadOnly={isReadOnly}
               />
             </div>
           </div>

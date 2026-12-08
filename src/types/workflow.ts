@@ -1,6 +1,6 @@
 /**
  * Types and schemas for the Higher Education Commission (HEC)
- * Scrutiny & Attestation Portal (Synapark BPMN / Keycloak RBAC simulation).
+ * Scrutiny & Attestation Portal (WIRE BPMN / Keycloak RBAC simulation).
  */
 
 export type RoleType =
@@ -129,6 +129,7 @@ export interface FieldRemark {
   severity: 'info' | 'discrepancy' | 'resolved';
   authorRole: RoleType;
   authorName: string;
+  authorUserId?: string;
   createdAt: string;
   stage: ApplicationWorkflowState;
 }
@@ -181,6 +182,15 @@ export interface HECApplication {
     cnicBackUrl: string;
     nikahOrDisabilityCertificateUrl?: string;
   };
+  uploadedDocuments?: Array<{
+    id: string;
+    documentType: string;
+    label: string;
+    originalName: string;
+    mimeType: string;
+    storageDisk?: string;
+    url: string;
+  }>;
   checklist: AttestedDocumentChecklist;
   remarks: FieldRemark[];
   auditTrail: AuditTrailEntry[];
@@ -332,4 +342,44 @@ export interface LeaveAndDelegationKpis {
   approvedActiveLeaves: number;
   staffCurrentlyOnLeave: number;
   unassignedAtRiskTasks: number;
+}
+
+export interface UnassignedQueues {
+  scrutiny: number;
+  controller_l1: number;
+  controller_l2: number;
+  attestation: number;
+  total_unassigned: number;
+}
+
+export interface UniversityWithControllers {
+  id: string;
+  name: string;
+  short_code: string;
+  controllers_count: number;
+  controllers: Array<{
+    id: number;
+    name: string;
+    email: string;
+    isOnLeave: boolean;
+  }>;
+}
+
+export interface CirculationAssignment {
+  application_id: string;
+  assigned_to_user_id: number;
+  assigned_to_user_name: string;
+  assigned_to_email: string;
+  assigned_role: string;
+  university_id?: string | null;
+  assigned_at: string;
+}
+
+export interface CirculationExecutionResult {
+  success: boolean;
+  message: string;
+  strategy?: string;
+  role_scope?: string;
+  distributed_count: number;
+  assignments: CirculationAssignment[];
 }

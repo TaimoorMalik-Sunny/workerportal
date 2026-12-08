@@ -29,6 +29,7 @@ import {
   Award,
   BookOpen,
   GraduationCap,
+  Lock,
 } from 'lucide-react';
 import {
   HECApplication,
@@ -40,6 +41,7 @@ import {
 } from '@/types/workflow';
 import { workflowEngine } from '@/services/workflowEngine';
 import { useAppStore } from '@/store/use-app-store';
+import { getStoredUser } from '@/services/auth';
 import {
   Card,
   CardContent,
@@ -63,6 +65,7 @@ import { toast } from '@/components/ui/toast';
 interface ConsolidatedCommentsAndActionFooterProps {
   application: HECApplication;
   onRemarkUpdated: () => void;
+  isReadOnly?: boolean;
 }
 
 interface TabCategoryRemarkGroup {
@@ -91,6 +94,7 @@ interface WorkflowStageHierarchyGroup {
 export function ConsolidatedCommentsAndActionFooter({
   application,
   onRemarkUpdated,
+  isReadOnly = false,
 }: ConsolidatedCommentsAndActionFooterProps) {
   const router = useRouter();
   const { activeRole, dualRoleSubRole } = useAppStore();
@@ -124,10 +128,30 @@ export function ConsolidatedCommentsAndActionFooter({
   );
   const [editCommentText, setEditCommentText] = React.useState('');
 
+  const getDefaultRemarkCategory = React.useCallback(
+    (role: RoleType): FieldRemark['category'] => {
+      switch (role) {
+        case 'ROLE_CONTROLLER_L1':
+          return 'Controller L1 Remarks';
+        case 'ROLE_CONTROLLER_L2':
+          return 'Controller L2 Remarks';
+        case 'ROLE_HEC_ATTESTATION':
+          return 'Attestation Decision';
+        default:
+          return 'Personal Details';
+      }
+    },
+    []
+  );
+
   // Add new remark modal
   const [isAddModalOpen, setIsAddModalOpen] = React.useState(false);
-  const [newRemarkCategory, setNewRemarkCategory] =
-    React.useState<FieldRemark['category']>('Personal Details');
+  const [newRemarkCategory, setNewRemarkCategory] = React.useState<
+    FieldRemark['category']
+  >(() => getDefaultRemarkCategory(effectiveRole));
+  React.useEffect(() => {
+    setNewRemarkCategory(getDefaultRemarkCategory(effectiveRole));
+  }, [effectiveRole, getDefaultRemarkCategory]);
   const [newRemarkTitle, setNewRemarkTitle] = React.useState('');
   const [newRemarkClaim, setNewRemarkClaim] = React.useState('');
   const [newRemarkObserved, setNewRemarkObserved] = React.useState('');
@@ -168,6 +192,16 @@ export function ConsolidatedCommentsAndActionFooter({
     degree: 'degree14' | 'degree16',
     key: 'transcript' | 'provisionalCertificate' | 'equivalenceCertificate'
   ) => {
+    if (!isStageActiveForRole || isReadOnly) {
+      toast.add({
+        title: 'Editing Locked',
+        description:
+          'You cannot modify document checklist flags while in read-only mode or while the application is in another stage.',
+        type: 'warning',
+      });
+      return;
+    }
+
     const updated: AttestedDocumentChecklist = {
       ...checklist,
       [degree]: {
@@ -261,21 +295,47 @@ export function ConsolidatedCommentsAndActionFooter({
 
   const handleDeleteRemark = async (remarkId: string) => {
     const existing = application.remarks.find((r) => r.id === remarkId);
-    await workflowEngine.deleteFieldRemark(application.id, remarkId);
-    onRemarkUpdated();
+    try {
+      await workflowEngine.deleteFieldRemark(
+        application.id,
+        remarkId,
+        effectiveRole
+      );
+      onRemarkUpdated();
 
-    toast.add({
-      title: 'Remark Removed',
-      description: existing
-        ? `Observation for "${existing.fieldTitle}" removed.`
-        : 'Remark removed from dossier.',
-      type: 'info',
-    });
+      toast.add({
+        title: 'Remark Removed',
+        description: existing
+          ? `Observation for "${existing.fieldTitle}" removed.`
+          : 'Remark removed from dossier.',
+        type: 'info',
+      });
+    } catch (err) {
+      toast.add({
+        title: 'Action Locked',
+        description:
+          err instanceof Error
+            ? err.message
+            : 'Unable to delete comment in current state.',
+        type: 'warning',
+      });
+    }
   };
 
   const handleCreateNewRemark = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newRemarkTitle.trim() || !newRemarkComment.trim()) return;
+
+    const storedUser = getStoredUser();
+    const currentOfficerName = storedUser
+      ? storedUser.full_name || storedUser.username
+      : effectiveRole === 'ROLE_HEC_SCRUTINY'
+        ? 'Scrutiny Officer'
+        : effectiveRole === 'ROLE_CONTROLLER_L1'
+          ? 'University Controller (L1)'
+          : effectiveRole === 'ROLE_CONTROLLER_L2'
+            ? 'Controller of Examinations (L2)'
+            : 'HEC Attestation Officer';
 
     await workflowEngine.saveFieldRemark(application.id, {
       category: newRemarkCategory,
@@ -285,14 +345,7 @@ export function ConsolidatedCommentsAndActionFooter({
       comment: newRemarkComment.trim(),
       severity: newRemarkObserved.trim() ? 'discrepancy' : 'info',
       authorRole: effectiveRole,
-      authorName:
-        effectiveRole === 'ROLE_HEC_SCRUTINY'
-          ? 'Ali Ahmed Qureshi'
-          : effectiveRole === 'ROLE_CONTROLLER_L1'
-            ? 'Dr. Tariq Mehmood (L1)'
-            : effectiveRole === 'ROLE_CONTROLLER_L2'
-              ? 'Prof. Dr. Munir Alam (Controller)'
-              : 'Muhammad Salman Khan (Attestation)',
+      authorName: currentOfficerName,
       stage: application.currentState,
     });
 
@@ -315,19 +368,23 @@ export function ConsolidatedCommentsAndActionFooter({
     setIsTransitioning(true);
 
     try {
+      const storedUser = getStoredUser();
+      const currentActorName = storedUser
+        ? `${storedUser.full_name || storedUser.username}`
+        : effectiveRole === 'ROLE_HEC_SCRUTINY'
+          ? 'Scrutiny Officer'
+          : effectiveRole === 'ROLE_CONTROLLER_L1'
+            ? 'University Controller (L1)'
+            : effectiveRole === 'ROLE_CONTROLLER_L2'
+              ? 'Controller of Examinations (L2)'
+              : 'HEC Attestation Officer';
+
       const result = await workflowEngine.transitionApplicationState({
         applicationId: application.id,
         action: pendingTransition.action,
         targetState: pendingTransition.targetState,
         actorRole: effectiveRole,
-        actorName:
-          effectiveRole === 'ROLE_HEC_SCRUTINY'
-            ? 'Ali Ahmed Qureshi (Scrutiny Desk)'
-            : effectiveRole === 'ROLE_CONTROLLER_L1'
-              ? 'Dr. Tariq Mehmood (University Controller L1)'
-              : effectiveRole === 'ROLE_CONTROLLER_L2'
-                ? 'Prof. Dr. Munir Alam (Controller of Examinations L2)'
-                : 'Muhammad Salman Khan (HEC Senior Attestation Officer)',
+        actorName: currentActorName,
         comments: transitionReason.trim() || pendingTransition.title,
         rejectionReason: pendingTransition.requiresReason
           ? transitionReason
@@ -341,6 +398,7 @@ export function ConsolidatedCommentsAndActionFooter({
       );
       setPendingTransition(null);
       setTransitionReason('');
+      onRemarkUpdated();
 
       toast.add({
         title: 'BPMN State Transition Executed',
@@ -360,25 +418,48 @@ export function ConsolidatedCommentsAndActionFooter({
     }
   };
 
-  // Determine if a remark can be edited by current user
-  const canEditRemark = (remark: FieldRemark): boolean => {
-    if (effectiveRole === 'ROLE_HEC_MANAGER') return true;
-    if (remark.authorRole === effectiveRole) return true;
+  // Stage is editable ONLY if the application is non-finalized and currently waiting for THIS specific role
+  const isStageActiveForRole = React.useMemo(() => {
     if (
-      effectiveRole === 'ROLE_HEC_SCRUTINY' &&
-      [
-        'Personal Details',
-        'NADRA Verification',
-        'SSC Certificate',
-        'HSSC Certificate',
-        'Degree (14 Year)',
-        'Degree (16 Year)',
-      ].includes(remark.category) &&
-      application.currentState === 'IN_SCRUTINY'
+      ['ATTESTED_COMPLETED', 'REJECTED', 'TERMINATED'].includes(
+        application.currentState
+      )
     ) {
-      return true;
+      return false;
     }
-    return false;
+    if (effectiveRole === 'ROLE_HEC_MANAGER') return true;
+
+    switch (effectiveRole) {
+      case 'ROLE_HEC_SCRUTINY':
+        return ['PENDING_SCRUTINY', 'IN_SCRUTINY'].includes(
+          application.currentState
+        );
+      case 'ROLE_CONTROLLER_L1':
+        return ['PENDING_CONTROLLER_L1', 'IN_CONTROLLER_L1'].includes(
+          application.currentState
+        );
+      case 'ROLE_CONTROLLER_L2':
+        return ['PENDING_CONTROLLER_L2', 'IN_CONTROLLER_L2'].includes(
+          application.currentState
+        );
+      case 'ROLE_HEC_ATTESTATION':
+        return ['PENDING_ATTESTATION', 'IN_ATTESTATION'].includes(
+          application.currentState
+        );
+      default:
+        return false;
+    }
+  }, [effectiveRole, application.currentState]);
+
+  // Determine if a remark can be edited/deleted by current user
+  const canEditRemark = (remark: FieldRemark): boolean => {
+    if (isReadOnly || !isStageActiveForRole) return false;
+    if (remark.stage && remark.stage !== application.currentState) return false;
+    if (effectiveRole === 'ROLE_HEC_MANAGER') return true;
+    return (
+      remark.authorRole === effectiveRole ||
+      (!remark.authorRole && effectiveRole === 'ROLE_HEC_SCRUTINY')
+    );
   };
 
   const hasSSC = application.academicRecords.some((r) => r.level === 'SSC');
@@ -743,7 +824,7 @@ export function ConsolidatedCommentsAndActionFooter({
         roleBadgeText: 'HEC Scrutiny Officer',
         roleBadgeColor:
           'font-orbitron border border-emerald-500/40 bg-emerald-500/20 text-[10px] font-bold text-emerald-300 uppercase',
-        authorDefaultName: 'Ali Ahmed Qureshi (Scrutiny Desk)',
+        authorDefaultName: 'HEC Scrutiny Desk',
         icon: <ShieldCheck className="size-4 text-emerald-400" />,
         tabGroups: scrutinyTabGroups,
         totalRemarks: scrutinyTotalRemarks,
@@ -757,7 +838,7 @@ export function ConsolidatedCommentsAndActionFooter({
         roleBadgeText: 'University Controller L1',
         roleBadgeColor:
           'font-orbitron border border-amber-500/40 bg-amber-500/20 text-[10px] font-bold text-amber-300 uppercase',
-        authorDefaultName: 'Dr. Tariq Mehmood (Examination Branch L1)',
+        authorDefaultName: 'University Controller (Examination Branch L1)',
         icon: <FileBadge className="size-4 text-amber-400" />,
         tabGroups: controllerL1TabGroups,
         totalRemarks: l1TotalRemarks,
@@ -772,7 +853,7 @@ export function ConsolidatedCommentsAndActionFooter({
         roleBadgeText: 'University Controller L2',
         roleBadgeColor:
           'font-orbitron border border-sky-400/40 bg-sky-500/20 text-[10px] font-bold text-sky-300 uppercase',
-        authorDefaultName: 'Prof. Dr. Munir Alam (Controller of Examinations)',
+        authorDefaultName: 'University Controller of Examinations (L2)',
         icon: <CheckSquare className="size-4 text-sky-400" />,
         tabGroups: controllerL2TabGroups,
         totalRemarks: l2TotalRemarks,
@@ -786,7 +867,7 @@ export function ConsolidatedCommentsAndActionFooter({
         roleBadgeText: 'HEC Attestation Officer',
         roleBadgeColor:
           'font-orbitron border border-[#13c2b6]/40 bg-[#13c2b6]/20 text-[10px] font-bold text-[#13c2b6] uppercase',
-        authorDefaultName: 'Muhammad Salman Khan (Attestation Authority)',
+        authorDefaultName: 'HEC Attestation Authority',
         icon: <QrCode className="size-4 text-[#13c2b6]" />,
         tabGroups: attestationTabGroups,
         totalRemarks: attestationTotalRemarks,
@@ -925,33 +1006,39 @@ export function ConsolidatedCommentsAndActionFooter({
                   {/* 4. Action Column */}
                   <td className="px-4 py-3 text-right align-top">
                     <div className="flex items-center justify-end gap-1">
-                      {editable && !isEditing && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            setEditingRemarkId(rem.id);
-                            setEditCommentText(rem.comment);
-                          }}
-                          className="h-7 gap-1 px-2 text-[11px] font-semibold text-[#009588] hover:bg-emerald-50 hover:text-emerald-800"
+                      {editable && !isEditing ? (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setEditingRemarkId(rem.id);
+                              setEditCommentText(rem.comment);
+                            }}
+                            className="h-7 gap-1 px-2 text-[11px] font-semibold text-[#009588] hover:bg-emerald-50 hover:text-emerald-800"
+                          >
+                            <Edit3 className="size-3" />
+                            <span>Edit</span>
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            onClick={() => handleDeleteRemark(rem.id)}
+                            className="size-7 text-slate-400 hover:text-rose-600"
+                            title="Delete Remark"
+                          >
+                            <Trash2 className="size-3" />
+                          </Button>
+                        </>
+                      ) : !isEditing ? (
+                        <Badge
+                          variant="outline"
+                          className="border-slate-200 bg-slate-50 text-[10px] text-slate-400"
                         >
-                          <Edit3 className="size-3" />
-                          <span>Edit</span>
-                        </Button>
-                      )}
-
-                      {(effectiveRole === 'ROLE_HEC_MANAGER' ||
-                        rem.authorRole === effectiveRole) && (
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          onClick={() => handleDeleteRemark(rem.id)}
-                          className="size-7 text-slate-400 hover:text-rose-600"
-                          title="Delete Remark"
-                        >
-                          <Trash2 className="size-3" />
-                        </Button>
-                      )}
+                          <Lock className="mr-1 size-2.5 text-slate-400" />
+                          Read-Only
+                        </Badge>
+                      ) : null}
                     </div>
                   </td>
                 </tr>
@@ -1029,15 +1116,18 @@ export function ConsolidatedCommentsAndActionFooter({
                 </div>
 
                 <div className="space-y-2.5 text-xs">
-                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-transparent p-2 transition-colors hover:border-slate-200 hover:bg-white">
+                  <label
+                    className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-slate-200 hover:bg-white'}`}
+                  >
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
                         checked={checklist.degree14.transcript}
+                        disabled={isReadOnly || !isStageActiveForRole}
                         onChange={() =>
                           handleChecklistToggle('degree14', 'transcript')
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       <span className="font-medium text-slate-800">
                         Transcript
@@ -1054,18 +1144,21 @@ export function ConsolidatedCommentsAndActionFooter({
                     )}
                   </label>
 
-                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-transparent p-2 transition-colors hover:border-slate-200 hover:bg-white">
+                  <label
+                    className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-slate-200 hover:bg-white'}`}
+                  >
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
                         checked={checklist.degree14.provisionalCertificate}
+                        disabled={isReadOnly || !isStageActiveForRole}
                         onChange={() =>
                           handleChecklistToggle(
                             'degree14',
                             'provisionalCertificate'
                           )
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       <span className="font-medium text-slate-800">
                         Provisional Certificate
@@ -1082,18 +1175,21 @@ export function ConsolidatedCommentsAndActionFooter({
                     )}
                   </label>
 
-                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-transparent p-2 transition-colors hover:border-slate-200 hover:bg-white">
+                  <label
+                    className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-slate-200 hover:bg-white'}`}
+                  >
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
                         checked={checklist.degree14.equivalenceCertificate}
+                        disabled={isReadOnly || !isStageActiveForRole}
                         onChange={() =>
                           handleChecklistToggle(
                             'degree14',
                             'equivalenceCertificate'
                           )
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       <span className="font-medium text-slate-800">
                         Equivalence Certificate of HEC
@@ -1130,20 +1226,23 @@ export function ConsolidatedCommentsAndActionFooter({
                         </span>
                       </div>
                     </div>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => handleRemoveRemarkDocument('degree14')}
-                      className="size-6 text-slate-400 hover:text-rose-600"
-                      title="Remove attached remark document"
-                    >
-                      <X className="size-3.5" />
-                    </Button>
+                    {!isReadOnly && isStageActiveForRole && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        onClick={() => handleRemoveRemarkDocument('degree14')}
+                        className="size-6 text-slate-400 hover:text-rose-600"
+                        title="Remove attached remark document"
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    )}
                   </div>
                 ) : (
                   <Button
                     variant="outline"
                     size="sm"
+                    disabled={isReadOnly || !isStageActiveForRole}
                     onClick={() =>
                       setUploadRemarkModal({
                         isOpen: true,
@@ -1153,7 +1252,7 @@ export function ConsolidatedCommentsAndActionFooter({
                         fileNote: '',
                       })
                     }
-                    className="h-8 w-full gap-1.5 border-dashed border-slate-300 bg-white text-xs text-slate-700 hover:border-emerald-600 hover:text-emerald-800"
+                    className="h-8 w-full gap-1.5 border-dashed border-slate-300 bg-white text-xs text-slate-700 hover:border-emerald-600 hover:text-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Upload className="size-3.5" />
                     <span>Upload Remark (14-Year Document)</span>
@@ -1182,15 +1281,18 @@ export function ConsolidatedCommentsAndActionFooter({
                 </div>
 
                 <div className="space-y-2.5 text-xs">
-                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-transparent p-2 transition-colors hover:border-emerald-200 hover:bg-white">
+                  <label
+                    className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-emerald-200 hover:bg-white'}`}
+                  >
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
                         checked={checklist.degree16.transcript}
+                        disabled={isReadOnly || !isStageActiveForRole}
                         onChange={() =>
                           handleChecklistToggle('degree16', 'transcript')
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       <span className="font-medium text-slate-800">
                         Official University Transcript
@@ -1207,18 +1309,21 @@ export function ConsolidatedCommentsAndActionFooter({
                     )}
                   </label>
 
-                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-transparent p-2 transition-colors hover:border-emerald-200 hover:bg-white">
+                  <label
+                    className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-emerald-200 hover:bg-white'}`}
+                  >
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
                         checked={checklist.degree16.provisionalCertificate}
+                        disabled={isReadOnly || !isStageActiveForRole}
                         onChange={() =>
                           handleChecklistToggle(
                             'degree16',
                             'provisionalCertificate'
                           )
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       <span className="font-medium text-slate-800">
                         Convocation Degree Parchment / Provisional
@@ -1235,18 +1340,21 @@ export function ConsolidatedCommentsAndActionFooter({
                     )}
                   </label>
 
-                  <label className="flex cursor-pointer items-center justify-between rounded-lg border border-transparent p-2 transition-colors hover:border-emerald-200 hover:bg-white">
+                  <label
+                    className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-emerald-200 hover:bg-white'}`}
+                  >
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
                         checked={checklist.degree16.equivalenceCertificate}
+                        disabled={isReadOnly || !isStageActiveForRole}
                         onChange={() =>
                           handleChecklistToggle(
                             'degree16',
                             'equivalenceCertificate'
                           )
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       <span className="font-medium text-slate-800">
                         Equivalence Certificate of HEC
@@ -1283,20 +1391,23 @@ export function ConsolidatedCommentsAndActionFooter({
                         </span>
                       </div>
                     </div>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => handleRemoveRemarkDocument('degree16')}
-                      className="size-6 text-slate-400 hover:text-rose-600"
-                      title="Remove attached remark document"
-                    >
-                      <X className="size-3.5" />
-                    </Button>
+                    {!isReadOnly && isStageActiveForRole && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        onClick={() => handleRemoveRemarkDocument('degree16')}
+                        className="size-6 text-slate-400 hover:text-rose-600"
+                        title="Remove attached remark document"
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    )}
                   </div>
                 ) : (
                   <Button
                     variant="outline"
                     size="sm"
+                    disabled={isReadOnly || !isStageActiveForRole}
                     onClick={() =>
                       setUploadRemarkModal({
                         isOpen: true,
@@ -1305,7 +1416,7 @@ export function ConsolidatedCommentsAndActionFooter({
                         fileNote: '',
                       })
                     }
-                    className="h-8 w-full gap-1.5 border-dashed border-[#13c2b6]/40 bg-white text-xs font-semibold text-[#009588] hover:border-[#13c2b6] hover:bg-[#13c2b6]/10"
+                    className="h-8 w-full gap-1.5 border-dashed border-[#13c2b6]/40 bg-white text-xs font-semibold text-[#009588] hover:border-[#13c2b6] hover:bg-[#13c2b6]/10 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Upload className="size-3.5" />
                     <span>Upload Remark (16-Year Supporting Docket)</span>
@@ -1393,14 +1504,16 @@ export function ConsolidatedCommentsAndActionFooter({
             </div>
           </div>
 
-          <Button
-            size="sm"
-            onClick={() => setIsAddModalOpen(true)}
-            className="h-8 shrink-0 gap-1.5 rounded-[8px] bg-[#13c2b6] text-xs font-semibold text-white shadow-2xs hover:bg-[#0fb2a6]"
-          >
-            <Plus className="size-3.5" />
-            <span>+ Add New Remark</span>
-          </Button>
+          {isStageActiveForRole && !isReadOnly && (
+            <Button
+              size="sm"
+              onClick={() => setIsAddModalOpen(true)}
+              className="h-8 shrink-0 gap-1.5 rounded-[8px] bg-[#13c2b6] text-xs font-semibold text-white shadow-2xs hover:bg-[#0fb2a6]"
+            >
+              <Plus className="size-3.5" />
+              <span>+ Add New Remark</span>
+            </Button>
+          )}
         </CardHeader>
 
         <CardContent className="divide-y divide-[#e5e5e5] p-0">
@@ -1527,7 +1640,7 @@ export function ConsolidatedCommentsAndActionFooter({
           <div>
             <h4 className="font-orbitron flex items-center gap-2 text-sm font-bold text-[#000000]">
               <Send className="size-4 text-[#13c2b6]" />
-              Role Workflow Action Panel (Synapark BPMN Transitions)
+              Role Workflow Action Panel (WIRE BPMN Transitions)
             </h4>
             <p className="text-xs text-[#666666]">
               Permitted state transitions under active session credential:{' '}
@@ -1544,180 +1657,258 @@ export function ConsolidatedCommentsAndActionFooter({
           </div>
         </div>
 
-        {/* Dynamic Buttons Based on Effective Role */}
+        {/* Dynamic Buttons Based on Effective Role & Active Stage */}
         <div className="flex flex-wrap items-center justify-end gap-3 pt-1">
-          {/* A. If Role = HEC Scrutiny */}
-          {effectiveRole === 'ROLE_HEC_SCRUTINY' && (
+          {!isStageActiveForRole || isReadOnly ? (
+            <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-900">
+              <AlertTriangle className="size-4 shrink-0 text-amber-600" />
+              <span>
+                Read-Only Mode: This application is currently at phase{' '}
+                <strong>{application.currentState}</strong>. Editing, checklist
+                changes, and approval actions are restricted until assigned to
+                your queue.
+              </span>
+            </div>
+          ) : (
             <>
-              {/* Button 1: Revision & Send Back to Student */}
-              <Button
-                variant="outline"
-                onClick={() =>
-                  setPendingTransition({
-                    action: 'REVISION_REQUESTED',
-                    targetState: 'REVISION_REQUESTED',
-                    title: 'Return Application to Student for Revision',
-                    description:
-                      'Routes application back to Student Portal with all accumulated scrutiny discrepancy remarks attached.',
-                    requiresReason: true,
-                    actionType: 'REVISION',
-                  })
-                }
-                className="h-9 gap-1.5 border-orange-300 bg-white text-xs font-semibold text-orange-800 hover:bg-orange-50"
-              >
-                <RotateCcw className="size-3.5" />
-                <span>Revision & Send Back to Student</span>
-              </Button>
+              {/* A. If Role = HEC Scrutiny */}
+              {effectiveRole === 'ROLE_HEC_SCRUTINY' && (
+                <>
+                  {/* Button 1: Revision & Send Back to Student */}
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      setPendingTransition({
+                        action: 'REVISION_REQUESTED',
+                        targetState: 'REVISION_REQUESTED',
+                        title: 'Return Application to Student for Revision',
+                        description:
+                          'Routes application back to Student Portal with all accumulated scrutiny discrepancy remarks attached.',
+                        requiresReason: true,
+                        actionType: 'REVISION',
+                      })
+                    }
+                    className="h-9 gap-1.5 border-orange-300 bg-white text-xs font-semibold text-orange-800 hover:bg-orange-50"
+                  >
+                    <RotateCcw className="size-3.5" />
+                    <span>Revision & Send Back to Student</span>
+                  </Button>
 
-              {/* Button 2: Reject Application */}
-              <Button
-                variant="outline"
-                onClick={() =>
-                  setPendingTransition({
-                    action: 'REJECT_APPLICATION',
-                    targetState: 'REJECTED',
-                    title: 'Formally Reject Application',
-                    description:
-                      'Terminates application workflow. A mandatory formal justification is permanently logged into the national registry.',
-                    isDestructive: true,
-                    requiresReason: true,
-                    actionType: 'REJECT',
-                  })
-                }
-                className="h-9 gap-1.5 border-rose-300 bg-white text-xs font-semibold text-rose-800 hover:bg-rose-50"
-              >
-                <XCircle className="size-3.5" />
-                <span>Reject Application</span>
-              </Button>
+                  {/* Button 2: Reject Application */}
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      setPendingTransition({
+                        action: 'REJECT_APPLICATION',
+                        targetState: 'REJECTED',
+                        title: 'Formally Reject Application',
+                        description:
+                          'Terminates application workflow. A mandatory formal justification is permanently logged into the national registry.',
+                        isDestructive: true,
+                        requiresReason: true,
+                        actionType: 'REJECT',
+                      })
+                    }
+                    className="h-9 gap-1.5 border-rose-300 bg-white text-xs font-semibold text-rose-800 hover:bg-rose-50"
+                  >
+                    <XCircle className="size-3.5" />
+                    <span>Reject Application</span>
+                  </Button>
 
-              {/* Button 3: Approve & Forward to Controller L1 */}
-              <Button
-                onClick={() =>
-                  setPendingTransition({
-                    action: 'APPROVE_AND_FORWARD_L1',
-                    targetState: 'PENDING_CONTROLLER_L1',
-                    title:
-                      'Approve Scrutiny & Forward to University Controller (L1)',
-                    description:
-                      'Marks screening complete and dispatches candidate dossier to University Examination Gazette verification queue.',
-                    actionType: 'PASS',
-                  })
-                }
-                className="h-9 gap-1.5 rounded-[10px] bg-[#13c2b6] text-xs font-semibold text-white shadow-xs hover:bg-[#0fb2a6]"
-              >
-                <CheckCircle2 className="size-3.5" />
-                <span>Approve & Forward to Controller L1</span>
-              </Button>
-            </>
-          )}
+                  {/* Button 3: Approve & Forward to Controller L1 */}
+                  <Button
+                    onClick={() =>
+                      setPendingTransition({
+                        action: 'APPROVE_AND_FORWARD_L1',
+                        targetState: 'PENDING_CONTROLLER_L1',
+                        title:
+                          'Approve Scrutiny & Forward to University Controller (L1)',
+                        description:
+                          'Marks screening complete and dispatches candidate dossier to University Examination Gazette verification queue.',
+                        actionType: 'PASS',
+                      })
+                    }
+                    className="h-9 gap-1.5 rounded-[10px] bg-[#13c2b6] text-xs font-semibold text-white shadow-xs hover:bg-[#0fb2a6]"
+                  >
+                    <CheckCircle2 className="size-3.5" />
+                    <span>Approve & Forward to Controller L1</span>
+                  </Button>
+                </>
+              )}
 
-          {/* B. If Role = University Controller L1 */}
-          {effectiveRole === 'ROLE_CONTROLLER_L1' && (
-            <>
-              {/* Button 1: Flag Academic Discrepancy & Forward to Controller L2 (Reject) */}
-              <Button
-                variant="outline"
-                onClick={() =>
-                  setPendingTransition({
-                    action: 'FLAG_DISCREPANCY_FORWARD_L2',
-                    targetState: 'PENDING_CONTROLLER_L2',
-                    title:
-                      'Flag Academic Discrepancy & Forward to Controller L2 (Reject)',
-                    description:
-                      'L1 notes discrepancies against gazette records. Case routes to Controller L2 for final institutional verdict.',
-                    requiresReason: true,
-                    actionType: 'REJECT',
-                  })
-                }
-                className="h-9 gap-1.5 rounded-[10px] border-[#fcbb00]/50 bg-white text-xs font-semibold text-[#f05100] hover:bg-[#fcbb00]/10"
-              >
-                <AlertTriangle className="size-3.5" />
-                <span>
-                  Flag Academic Discrepancy & Forward to Controller L2 (Reject)
-                </span>
-              </Button>
+              {/* B. If Role = University Controller L1 */}
+              {effectiveRole === 'ROLE_CONTROLLER_L1' && (
+                <>
+                  {/* Button 1: Return to Scrutiny Desk */}
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      setPendingTransition({
+                        action: 'RETURN_TO_SCRUTINY',
+                        targetState: 'PENDING_SCRUTINY',
+                        title: 'Return Case to Scrutiny Desk',
+                        description:
+                          'Routes case back to Scrutiny Officer for missing documentation or re-verification.',
+                        requiresReason: true,
+                        actionType: 'REVISION',
+                      })
+                    }
+                    className="h-9 gap-1.5 rounded-[10px] border-[#e5e5e5] bg-white text-xs font-semibold text-[#000000] hover:bg-[#f8fafc]"
+                  >
+                    <RotateCcw className="size-3.5" />
+                    <span>Return to Scrutiny</span>
+                  </Button>
 
-              {/* Button 2: Verify & Forward to Controller L2 (Pass) */}
-              <Button
-                onClick={() =>
-                  setPendingTransition({
-                    action: 'VERIFY_AND_FORWARD_L2',
-                    targetState: 'PENDING_CONTROLLER_L2',
-                    title: 'Verify & Forward to Controller L2 (Pass)',
-                    description:
-                      'Academic transcript matches official university gazette. Dispatches to Controller of Examinations for final institutional endorsement.',
-                    actionType: 'PASS',
-                  })
-                }
-                className="h-9 gap-1.5 rounded-[10px] bg-[#13c2b6] text-xs font-semibold text-white shadow-xs hover:bg-[#0fb2a6]"
-              >
-                <CheckCircle2 className="size-3.5" />
-                <span>Verify & Forward to Controller L2 (Pass)</span>
-              </Button>
-            </>
-          )}
+                  {/* Button 2: Flag Academic Discrepancy & Forward to Controller L2 (Reject) */}
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      setPendingTransition({
+                        action: 'FLAG_DISCREPANCY_FORWARD_L2',
+                        targetState: 'PENDING_CONTROLLER_L2',
+                        title:
+                          'Flag Academic Discrepancy & Forward to Controller L2 (Reject)',
+                        description:
+                          'L1 notes discrepancies against gazette records. Case routes to Controller L2 for final institutional verdict.',
+                        requiresReason: true,
+                        actionType: 'REJECT',
+                      })
+                    }
+                    className="h-9 gap-1.5 rounded-[10px] border-[#fcbb00]/50 bg-white text-xs font-semibold text-[#f05100] hover:bg-[#fcbb00]/10"
+                  >
+                    <AlertTriangle className="size-3.5" />
+                    <span>
+                      Flag Academic Discrepancy & Forward to Controller L2
+                    </span>
+                  </Button>
 
-          {/* C. If Role = University Controller L2 */}
-          {effectiveRole === 'ROLE_CONTROLLER_L2' && (
-            <Button
-              onClick={() =>
-                setPendingTransition({
-                  action: 'SUBMIT_FINAL_UNIVERSITY_REMARKS',
-                  targetState: 'PENDING_ATTESTATION',
-                  title: 'Submit Final University Remarks & Return to HEC',
-                  description:
-                    'Applies university controller signature sign-off and dispatches verified case back to HEC Attestation Section with L1 + L2 academic verification.',
-                  actionType: 'PASS',
-                })
-              }
-              className="h-9 gap-1.5 rounded-[10px] bg-[#13c2b6] text-xs font-semibold text-white shadow-xs hover:bg-[#0fb2a6]"
-            >
-              <CheckCircle2 className="size-3.5" />
-              <span>Submit Final University Remarks & Return to HEC</span>
-            </Button>
-          )}
+                  {/* Button 3: Verify & Forward to Controller L2 (Pass) */}
+                  <Button
+                    onClick={() =>
+                      setPendingTransition({
+                        action: 'VERIFY_AND_FORWARD_L2',
+                        targetState: 'PENDING_CONTROLLER_L2',
+                        title: 'Verify & Forward to Controller L2 (Pass)',
+                        description:
+                          'Academic transcript matches official university gazette. Dispatches to Controller of Examinations for final institutional endorsement.',
+                        actionType: 'PASS',
+                      })
+                    }
+                    className="h-9 gap-1.5 rounded-[10px] bg-[#13c2b6] text-xs font-semibold text-white shadow-xs hover:bg-[#0fb2a6]"
+                  >
+                    <CheckCircle2 className="size-3.5" />
+                    <span>Verify & Forward to Controller L2 (Pass)</span>
+                  </Button>
+                </>
+              )}
 
-          {/* D. If Role = HEC Attestation or HEC Manager */}
-          {(effectiveRole === 'ROLE_HEC_ATTESTATION' ||
-            effectiveRole === 'ROLE_HEC_MANAGER') && (
-            <>
-              {/* Button 1: Return to Scrutiny / Revision */}
-              <Button
-                variant="outline"
-                onClick={() =>
-                  setPendingTransition({
-                    action: 'RETURN_TO_SCRUTINY',
-                    targetState: 'REVISION_REQUESTED',
-                    title: 'Return Case to Scrutiny / Revision',
-                    description:
-                      'Routes case back to initial scrutiny queue for missing documentation or unresolved equivalency requirements.',
-                    requiresReason: true,
-                    actionType: 'REVISION',
-                  })
-                }
-                className="h-9 gap-1.5 rounded-[10px] border-[#e5e5e5] bg-white text-xs font-semibold text-[#000000] hover:bg-[#f8fafc]"
-              >
-                <RotateCcw className="size-3.5" />
-                <span>Return to Scrutiny / Revision</span>
-              </Button>
+              {/* C. If Role = University Controller L2 */}
+              {effectiveRole === 'ROLE_CONTROLLER_L2' && (
+                <>
+                  {/* Button 1: Return to Controller L1 */}
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      setPendingTransition({
+                        action: 'RETURN_TO_CONTROLLER_L1',
+                        targetState: 'PENDING_CONTROLLER_L1',
+                        title: 'Return Case to University Controller L1',
+                        description:
+                          'Routes case back to Controller L1 for re-examination of university gazette records.',
+                        requiresReason: true,
+                        actionType: 'REVISION',
+                      })
+                    }
+                    className="h-9 gap-1.5 rounded-[10px] border-[#e5e5e5] bg-white text-xs font-semibold text-[#000000] hover:bg-[#f8fafc]"
+                  >
+                    <RotateCcw className="size-3.5" />
+                    <span>Return to Controller L1</span>
+                  </Button>
 
-              {/* Button 2: Final Approve & Issue Attestation */}
-              <Button
-                onClick={() =>
-                  setPendingTransition({
-                    action: 'FINAL_APPROVE_AND_ISSUE',
-                    targetState: 'ATTESTED_COMPLETED',
-                    title: 'Final Approve & Issue Official HEC Attestation',
-                    description:
-                      'Concludes workflow, marks case COMPLETED, generates permanent HEC Attestation Registration Number, and produces official verification ticket.',
-                    actionType: 'FINAL_ISSUE',
-                  })
-                }
-                className="h-9 gap-1.5 rounded-[10px] bg-[#13c2b6] text-xs font-semibold text-white shadow-xs hover:bg-[#0fb2a6]"
-              >
-                <FileBadge className="size-3.5" />
-                <span>Final Approve & Issue Attestation</span>
-              </Button>
+                  {/* Button 2: Return to Scrutiny */}
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      setPendingTransition({
+                        action: 'RETURN_TO_SCRUTINY',
+                        targetState: 'PENDING_SCRUTINY',
+                        title: 'Return Case to Scrutiny Desk',
+                        description:
+                          'Routes case directly back to Scrutiny Officer for candidate document revisions.',
+                        requiresReason: true,
+                        actionType: 'REVISION',
+                      })
+                    }
+                    className="h-9 gap-1.5 rounded-[10px] border-orange-300 bg-white text-xs font-semibold text-orange-800 hover:bg-orange-50"
+                  >
+                    <RotateCcw className="size-3.5" />
+                    <span>Return to Scrutiny</span>
+                  </Button>
+
+                  {/* Button 3: Submit Final University Remarks & Return to HEC */}
+                  <Button
+                    onClick={() =>
+                      setPendingTransition({
+                        action: 'SUBMIT_FINAL_UNIVERSITY_REMARKS',
+                        targetState: 'PENDING_ATTESTATION',
+                        title:
+                          'Submit Final University Remarks & Return to HEC',
+                        description:
+                          'Applies university controller signature sign-off and dispatches verified case back to HEC Attestation Section with L1 + L2 academic verification.',
+                        actionType: 'PASS',
+                      })
+                    }
+                    className="h-9 gap-1.5 rounded-[10px] bg-[#13c2b6] text-xs font-semibold text-white shadow-xs hover:bg-[#0fb2a6]"
+                  >
+                    <CheckCircle2 className="size-3.5" />
+                    <span>Submit Final University Remarks & Return to HEC</span>
+                  </Button>
+                </>
+              )}
+
+              {/* D. If Role = HEC Attestation or HEC Manager */}
+              {(effectiveRole === 'ROLE_HEC_ATTESTATION' ||
+                effectiveRole === 'ROLE_HEC_MANAGER') && (
+                <>
+                  {/* Button 1: Return to Scrutiny / Revision */}
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      setPendingTransition({
+                        action: 'RETURN_TO_SCRUTINY',
+                        targetState: 'PENDING_SCRUTINY',
+                        title: 'Return Case to Scrutiny / Revision',
+                        description:
+                          'Routes case back to initial scrutiny queue for missing documentation or unresolved equivalency requirements.',
+                        requiresReason: true,
+                        actionType: 'REVISION',
+                      })
+                    }
+                    className="h-9 gap-1.5 rounded-[10px] border-[#e5e5e5] bg-white text-xs font-semibold text-[#000000] hover:bg-[#f8fafc]"
+                  >
+                    <RotateCcw className="size-3.5" />
+                    <span>Return to Scrutiny / Revision</span>
+                  </Button>
+
+                  {/* Button 2: Final Approve & Issue Attestation */}
+                  <Button
+                    onClick={() =>
+                      setPendingTransition({
+                        action: 'FINAL_APPROVE_AND_ISSUE',
+                        targetState: 'ATTESTED_COMPLETED',
+                        title: 'Final Approve & Issue Official HEC Attestation',
+                        description:
+                          'Concludes workflow, marks case COMPLETED, generates permanent HEC Attestation Registration Number, and produces official verification ticket.',
+                        actionType: 'FINAL_ISSUE',
+                      })
+                    }
+                    className="h-9 gap-1.5 rounded-[10px] bg-[#13c2b6] text-xs font-semibold text-white shadow-xs hover:bg-[#0fb2a6]"
+                  >
+                    <FileBadge className="size-3.5" />
+                    <span>Final Approve & Issue Attestation</span>
+                  </Button>
+                </>
+              )}
             </>
           )}
         </div>
@@ -1827,7 +2018,7 @@ export function ConsolidatedCommentsAndActionFooter({
 
       {/* =========================================================================
           MODAL 2: TRANSITION OUTCOME & RECEIPT / BPMN JSON PAYLOAD PREVIEW
-          Displays HEC Official Attestation Receipt and Synapark BPMN REST preview.
+          Displays HEC Official Attestation Receipt and WIRE BPMN REST preview.
          ========================================================================= */}
       <Dialog
         open={!!payloadPreview}
@@ -1864,7 +2055,7 @@ export function ConsolidatedCommentsAndActionFooter({
                       : 'text-slate-500 hover:text-slate-900'
                   }`}
                 >
-                  Synapark JSON (200 OK)
+                  WIRE JSON (200 OK)
                 </button>
               </div>
             </div>
@@ -1985,7 +2176,7 @@ export function ConsolidatedCommentsAndActionFooter({
             </div>
           )}
 
-          {/* Tab 2: Synapark BPMN Transition Payload JSON (for developer verification) */}
+          {/* Tab 2: WIRE BPMN Transition Payload JSON (for developer verification) */}
           {viewTab === 'JSON' && (
             <div className="space-y-2 py-2">
               <div className="flex items-center justify-between font-mono text-[11px] text-slate-500">

@@ -9,6 +9,7 @@ import {
   AlertTriangle,
   FileCheck2,
   RefreshCw,
+  Loader2,
 } from 'lucide-react';
 import { HECApplication } from '@/types/workflow';
 import { useAppStore } from '@/store/use-app-store';
@@ -16,6 +17,8 @@ import { StatusPill } from '@/components/ui/status-pill';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Skeleton } from '@/components/ui/skeleton';
+import { getStoredUser } from '@/services/auth';
 
 interface ApplicationsTableProps {
   applications: HECApplication[];
@@ -51,6 +54,35 @@ export function ApplicationsTable({
     if (selectedStatusFilter && selectedStatusFilter !== 'ALL') {
       if (selectedStatusFilter === 'Delayed') {
         result = result.filter((app) => app.isDelayed);
+      } else if (selectedStatusFilter.toLowerCase() === 'in-process') {
+        // Only show applications assigned to the currently logged in officer
+        const currentUser = getStoredUser();
+        const currentUserId = currentUser?.id ? String(currentUser.id) : null;
+        const currentUserName = currentUser
+          ? (currentUser.full_name || currentUser.username || '').toLowerCase()
+          : null;
+
+        result = result.filter((app) => {
+          if (app.semanticStatus.toLowerCase() !== 'in-process') return false;
+          if (
+            currentUserId &&
+            app.assignedUserId &&
+            String(app.assignedUserId) === currentUserId
+          ) {
+            return true;
+          }
+          if (
+            currentUserName &&
+            app.assignedUserName &&
+            app.assignedUserName.toLowerCase().includes(currentUserName)
+          ) {
+            return true;
+          }
+          if (!app.assignedUserId && !currentUserId) {
+            return true;
+          }
+          return false;
+        });
       } else {
         result = result.filter(
           (app) =>
@@ -153,11 +185,20 @@ export function ApplicationsTable({
           )}
 
           <div className="font-orbitron text-xs font-bold text-[#666666]">
-            Showing{' '}
-            <span className="font-orbitron font-bold text-[#000000] tabular-nums">
-              {filteredApps.length}
-            </span>{' '}
-            of {applications.length} cases
+            {isLoading ? (
+              <span className="inline-flex items-center gap-1.5 text-[#009588]">
+                <Loader2 className="size-3.5 animate-spin" />
+                Loading cases...
+              </span>
+            ) : (
+              <>
+                Showing{' '}
+                <span className="font-orbitron font-bold text-[#000000] tabular-nums">
+                  {filteredApps.length}
+                </span>{' '}
+                of {applications.length} cases
+              </>
+            )}
           </div>
         </div>
       </div>
@@ -205,7 +246,53 @@ export function ApplicationsTable({
             </tr>
           </thead>
           <tbody className="divide-y divide-[#e5e5e5]">
-            {filteredApps.length === 0 ? (
+            {isLoading ? (
+              <>
+                <tr>
+                  <td
+                    colSpan={7}
+                    className="bg-[#f8fafc]/70 px-4 py-3 text-center"
+                  >
+                    <div className="inline-flex items-center gap-2 rounded-xl border border-[#13c2b6]/30 bg-white px-3.5 py-1.5 shadow-2xs">
+                      <Loader2 className="size-4 animate-spin text-[#13c2b6]" />
+                      <span className="font-orbitron text-xs font-bold text-[#000000]">
+                        Loading applications queue...
+                      </span>
+                    </div>
+                  </td>
+                </tr>
+                {Array.from({ length: 5 }).map((_, idx) => (
+                  <tr key={`skeleton-row-${idx}`} className="animate-pulse">
+                    <td className="px-4 py-3.5">
+                      <Skeleton className="mb-1.5 h-3.5 w-32 rounded bg-slate-200" />
+                      <Skeleton className="h-3 w-24 rounded bg-slate-100" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <Skeleton className="mb-1.5 h-3.5 w-28 rounded bg-slate-200" />
+                      <Skeleton className="mb-1 h-3 w-24 rounded bg-slate-100" />
+                      <Skeleton className="h-2.5 w-20 rounded bg-slate-100" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <Skeleton className="mb-1.5 h-3.5 w-40 rounded bg-slate-200" />
+                      <Skeleton className="mb-1 h-3 w-28 rounded bg-slate-100" />
+                      <Skeleton className="h-4 w-24 rounded bg-slate-100" />
+                    </td>
+                    <td className="px-4 py-3.5 text-center">
+                      <Skeleton className="mx-auto h-3.5 w-10 rounded bg-slate-200" />
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <Skeleton className="h-3.5 w-20 rounded bg-slate-200" />
+                    </td>
+                    <td className="px-4 py-3.5 text-center">
+                      <Skeleton className="mx-auto h-6 w-20 rounded-full bg-slate-200" />
+                    </td>
+                    <td className="px-4 py-3.5 text-right">
+                      <Skeleton className="ml-auto h-8 w-24 rounded-[10px] bg-slate-200" />
+                    </td>
+                  </tr>
+                ))}
+              </>
+            ) : filteredApps.length === 0 ? (
               <tr>
                 <td colSpan={7} className="py-12 text-center text-slate-500">
                   <div className="flex flex-col items-center justify-center gap-2">
@@ -292,6 +379,16 @@ export function ApplicationsTable({
                       </div>
                       <div className="max-w-[200px] truncate text-[10px] text-slate-400">
                         {targetDegree?.institutionName}
+                      </div>
+                      <div className="mt-1 flex items-center gap-1.5 text-[10px]">
+                        <span className="font-semibold text-slate-500">
+                          Officer:
+                        </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-medium ${app.assignedUserName && !app.assignedUserName.includes('Unassigned') ? 'border border-emerald-200 bg-emerald-50 text-emerald-800' : 'border border-amber-200 bg-amber-50 text-amber-800'}`}
+                        >
+                          {app.assignedUserName || 'Unassigned Queue'}
+                        </span>
                       </div>
                     </td>
 

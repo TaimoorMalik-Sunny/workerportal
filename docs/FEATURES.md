@@ -143,3 +143,7 @@ Includes:
     - Synapark CMMN JSON event preview modal showcasing the REST 200 OK event payload.
   - **Active Delegations Table:**
     - Audit log of all active delegations with Delegation ID, Delegator -> Delegatee, Role Scope, Task Count, Validity Window, Status, and immediate one-click revocation.
+
+## Authentication feature status — 2026-12-02
+
+Hosted sign-in and validated callback/API handoff: implemented locally; live client configuration and user acceptance pending. Full session lifecycle/refresh is a later package. [HEC authentication change/test guide](../../docs/HEC_KEYCLOAK_AUTH_TEST_GUIDE.md) contains the verification record.

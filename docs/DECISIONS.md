@@ -48,3 +48,7 @@ Shared knowledge is not duplicated across every tool configuration.
 Tool-specific syntax remains isolated.
 Project instructions and skills are committed to Git.
 Personal preferences and credentials remain outside the repository.
+
+## 2026-12-02 — Hosted Keycloak authentication
+
+User-approved decision: use Keycloak Authorization Code + PKCE and Laravel token validation, retire active app-hosted credential grants, and fail closed on invalid tokens/provider failure. No schema or live IAM administration changes are part of this decision. [HEC authentication change/test guide](../../docs/HEC_KEYCLOAK_AUTH_TEST_GUIDE.md) records implementation and outstanding validation.

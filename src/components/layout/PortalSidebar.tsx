@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronRight,
   Users,
+  Cpu,
 } from 'lucide-react';
 import { useAppStore } from '@/store/use-app-store';
 import { ROLE_PROFILES } from '@/config/roles';
@@ -150,6 +151,15 @@ export function PortalSidebar({ metrics }: PortalSidebarProps) {
                   3
                 </span>
               </Link>
+              <Link
+                href="/dashboard/manager?tab=circulation"
+                className="flex items-center justify-between rounded-xl px-3 py-2 text-xs font-semibold text-[#000000] transition-all hover:bg-[#f8fafc]"
+              >
+                <div className="flex items-center gap-3">
+                  <Cpu className="size-4 shrink-0 text-[#13c2b6]" />
+                  <span>Queue Circulation</span>
+                </div>
+              </Link>
             </div>
           )}
 
@@ -221,7 +231,7 @@ export function PortalSidebar({ metrics }: PortalSidebarProps) {
         </div>
         <div>Degree Attestation System</div>
         <div className="font-orbitron text-[10px] font-bold text-[#009588]">
-          Synapark CMMN Mode
+          WIRE CMMN Mode
         </div>
       </div>
     </aside>
