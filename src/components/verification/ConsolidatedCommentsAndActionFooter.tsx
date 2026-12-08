@@ -29,6 +29,7 @@ import {
   Award,
   BookOpen,
   GraduationCap,
+  Lock,
 } from 'lucide-react';
 import {
   HECApplication,
@@ -127,10 +128,30 @@ export function ConsolidatedCommentsAndActionFooter({
   );
   const [editCommentText, setEditCommentText] = React.useState('');
 
+  const getDefaultRemarkCategory = React.useCallback(
+    (role: RoleType): FieldRemark['category'] => {
+      switch (role) {
+        case 'ROLE_CONTROLLER_L1':
+          return 'Controller L1 Remarks';
+        case 'ROLE_CONTROLLER_L2':
+          return 'Controller L2 Remarks';
+        case 'ROLE_HEC_ATTESTATION':
+          return 'Attestation Decision';
+        default:
+          return 'Personal Details';
+      }
+    },
+    []
+  );
+
   // Add new remark modal
   const [isAddModalOpen, setIsAddModalOpen] = React.useState(false);
-  const [newRemarkCategory, setNewRemarkCategory] =
-    React.useState<FieldRemark['category']>('Personal Details');
+  const [newRemarkCategory, setNewRemarkCategory] = React.useState<
+    FieldRemark['category']
+  >(() => getDefaultRemarkCategory(effectiveRole));
+  React.useEffect(() => {
+    setNewRemarkCategory(getDefaultRemarkCategory(effectiveRole));
+  }, [effectiveRole, getDefaultRemarkCategory]);
   const [newRemarkTitle, setNewRemarkTitle] = React.useState('');
   const [newRemarkClaim, setNewRemarkClaim] = React.useState('');
   const [newRemarkObserved, setNewRemarkObserved] = React.useState('');
@@ -274,16 +295,31 @@ export function ConsolidatedCommentsAndActionFooter({
 
   const handleDeleteRemark = async (remarkId: string) => {
     const existing = application.remarks.find((r) => r.id === remarkId);
-    await workflowEngine.deleteFieldRemark(application.id, remarkId);
-    onRemarkUpdated();
+    try {
+      await workflowEngine.deleteFieldRemark(
+        application.id,
+        remarkId,
+        effectiveRole
+      );
+      onRemarkUpdated();
 
-    toast.add({
-      title: 'Remark Removed',
-      description: existing
-        ? `Observation for "${existing.fieldTitle}" removed.`
-        : 'Remark removed from dossier.',
-      type: 'info',
-    });
+      toast.add({
+        title: 'Remark Removed',
+        description: existing
+          ? `Observation for "${existing.fieldTitle}" removed.`
+          : 'Remark removed from dossier.',
+        type: 'info',
+      });
+    } catch (err) {
+      toast.add({
+        title: 'Action Locked',
+        description:
+          err instanceof Error
+            ? err.message
+            : 'Unable to delete comment in current state.',
+        type: 'warning',
+      });
+    }
   };
 
   const handleCreateNewRemark = async (e: React.FormEvent) => {
@@ -292,14 +328,14 @@ export function ConsolidatedCommentsAndActionFooter({
 
     const storedUser = getStoredUser();
     const currentOfficerName = storedUser
-      ? (storedUser.full_name || storedUser.username)
-      : (effectiveRole === 'ROLE_HEC_SCRUTINY'
-          ? 'Scrutiny Officer'
-          : effectiveRole === 'ROLE_CONTROLLER_L1'
-            ? 'University Controller (L1)'
-            : effectiveRole === 'ROLE_CONTROLLER_L2'
-              ? 'Controller of Examinations (L2)'
-              : 'HEC Attestation Officer');
+      ? storedUser.full_name || storedUser.username
+      : effectiveRole === 'ROLE_HEC_SCRUTINY'
+        ? 'Scrutiny Officer'
+        : effectiveRole === 'ROLE_CONTROLLER_L1'
+          ? 'University Controller (L1)'
+          : effectiveRole === 'ROLE_CONTROLLER_L2'
+            ? 'Controller of Examinations (L2)'
+            : 'HEC Attestation Officer';
 
     await workflowEngine.saveFieldRemark(application.id, {
       category: newRemarkCategory,
@@ -335,13 +371,13 @@ export function ConsolidatedCommentsAndActionFooter({
       const storedUser = getStoredUser();
       const currentActorName = storedUser
         ? `${storedUser.full_name || storedUser.username}`
-        : (effectiveRole === 'ROLE_HEC_SCRUTINY'
-            ? 'Scrutiny Officer'
-            : effectiveRole === 'ROLE_CONTROLLER_L1'
-              ? 'University Controller (L1)'
-              : effectiveRole === 'ROLE_CONTROLLER_L2'
-                ? 'Controller of Examinations (L2)'
-                : 'HEC Attestation Officer');
+        : effectiveRole === 'ROLE_HEC_SCRUTINY'
+          ? 'Scrutiny Officer'
+          : effectiveRole === 'ROLE_CONTROLLER_L1'
+            ? 'University Controller (L1)'
+            : effectiveRole === 'ROLE_CONTROLLER_L2'
+              ? 'Controller of Examinations (L2)'
+              : 'HEC Attestation Officer';
 
       const result = await workflowEngine.transitionApplicationState({
         applicationId: application.id,
@@ -362,6 +398,7 @@ export function ConsolidatedCommentsAndActionFooter({
       );
       setPendingTransition(null);
       setTransitionReason('');
+      onRemarkUpdated();
 
       toast.add({
         title: 'BPMN State Transition Executed',
@@ -381,8 +418,15 @@ export function ConsolidatedCommentsAndActionFooter({
     }
   };
 
-  // Stage is editable ONLY if the application is currently waiting for THIS specific role
+  // Stage is editable ONLY if the application is non-finalized and currently waiting for THIS specific role
   const isStageActiveForRole = React.useMemo(() => {
+    if (
+      ['ATTESTED_COMPLETED', 'REJECTED', 'TERMINATED'].includes(
+        application.currentState
+      )
+    ) {
+      return false;
+    }
     if (effectiveRole === 'ROLE_HEC_MANAGER') return true;
 
     switch (effectiveRole) {
@@ -407,27 +451,15 @@ export function ConsolidatedCommentsAndActionFooter({
     }
   }, [effectiveRole, application.currentState]);
 
-  // Determine if a remark can be edited by current user
+  // Determine if a remark can be edited/deleted by current user
   const canEditRemark = (remark: FieldRemark): boolean => {
-    if (isReadOnly) return false;
+    if (isReadOnly || !isStageActiveForRole) return false;
+    if (remark.stage && remark.stage !== application.currentState) return false;
     if (effectiveRole === 'ROLE_HEC_MANAGER') return true;
-    if (!isStageActiveForRole) return false;
-    if (remark.authorRole === effectiveRole) return true;
-    if (
-      effectiveRole === 'ROLE_HEC_SCRUTINY' &&
-      [
-        'Personal Details',
-        'NADRA Verification',
-        'SSC Certificate',
-        'HSSC Certificate',
-        'Degree (14 Year)',
-        'Degree (16 Year)',
-      ].includes(remark.category) &&
-      ['PENDING_SCRUTINY', 'IN_SCRUTINY'].includes(application.currentState)
-    ) {
-      return true;
-    }
-    return false;
+    return (
+      remark.authorRole === effectiveRole ||
+      (!remark.authorRole && effectiveRole === 'ROLE_HEC_SCRUTINY')
+    );
   };
 
   const hasSSC = application.academicRecords.some((r) => r.level === 'SSC');
@@ -974,33 +1006,39 @@ export function ConsolidatedCommentsAndActionFooter({
                   {/* 4. Action Column */}
                   <td className="px-4 py-3 text-right align-top">
                     <div className="flex items-center justify-end gap-1">
-                      {editable && !isEditing && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => {
-                            setEditingRemarkId(rem.id);
-                            setEditCommentText(rem.comment);
-                          }}
-                          className="h-7 gap-1 px-2 text-[11px] font-semibold text-[#009588] hover:bg-emerald-50 hover:text-emerald-800"
+                      {editable && !isEditing ? (
+                        <>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setEditingRemarkId(rem.id);
+                              setEditCommentText(rem.comment);
+                            }}
+                            className="h-7 gap-1 px-2 text-[11px] font-semibold text-[#009588] hover:bg-emerald-50 hover:text-emerald-800"
+                          >
+                            <Edit3 className="size-3" />
+                            <span>Edit</span>
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            onClick={() => handleDeleteRemark(rem.id)}
+                            className="size-7 text-slate-400 hover:text-rose-600"
+                            title="Delete Remark"
+                          >
+                            <Trash2 className="size-3" />
+                          </Button>
+                        </>
+                      ) : !isEditing ? (
+                        <Badge
+                          variant="outline"
+                          className="border-slate-200 bg-slate-50 text-[10px] text-slate-400"
                         >
-                          <Edit3 className="size-3" />
-                          <span>Edit</span>
-                        </Button>
-                      )}
-
-                      {(effectiveRole === 'ROLE_HEC_MANAGER' ||
-                        rem.authorRole === effectiveRole) && (
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          onClick={() => handleDeleteRemark(rem.id)}
-                          className="size-7 text-slate-400 hover:text-rose-600"
-                          title="Delete Remark"
-                        >
-                          <Trash2 className="size-3" />
-                        </Button>
-                      )}
+                          <Lock className="mr-1 size-2.5 text-slate-400" />
+                          Read-Only
+                        </Badge>
+                      ) : null}
                     </div>
                   </td>
                 </tr>
@@ -1078,7 +1116,9 @@ export function ConsolidatedCommentsAndActionFooter({
                 </div>
 
                 <div className="space-y-2.5 text-xs">
-                  <label className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-slate-200 hover:bg-white'}`}>
+                  <label
+                    className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-slate-200 hover:bg-white'}`}
+                  >
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
@@ -1087,7 +1127,7 @@ export function ConsolidatedCommentsAndActionFooter({
                         onChange={() =>
                           handleChecklistToggle('degree14', 'transcript')
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       <span className="font-medium text-slate-800">
                         Transcript
@@ -1104,7 +1144,9 @@ export function ConsolidatedCommentsAndActionFooter({
                     )}
                   </label>
 
-                  <label className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-slate-200 hover:bg-white'}`}>
+                  <label
+                    className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-slate-200 hover:bg-white'}`}
+                  >
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
@@ -1116,7 +1158,7 @@ export function ConsolidatedCommentsAndActionFooter({
                             'provisionalCertificate'
                           )
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       <span className="font-medium text-slate-800">
                         Provisional Certificate
@@ -1133,7 +1175,9 @@ export function ConsolidatedCommentsAndActionFooter({
                     )}
                   </label>
 
-                  <label className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-slate-200 hover:bg-white'}`}>
+                  <label
+                    className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-slate-200 hover:bg-white'}`}
+                  >
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
@@ -1145,7 +1189,7 @@ export function ConsolidatedCommentsAndActionFooter({
                             'equivalenceCertificate'
                           )
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       <span className="font-medium text-slate-800">
                         Equivalence Certificate of HEC
@@ -1182,20 +1226,23 @@ export function ConsolidatedCommentsAndActionFooter({
                         </span>
                       </div>
                     </div>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => handleRemoveRemarkDocument('degree14')}
-                      className="size-6 text-slate-400 hover:text-rose-600"
-                      title="Remove attached remark document"
-                    >
-                      <X className="size-3.5" />
-                    </Button>
+                    {!isReadOnly && isStageActiveForRole && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        onClick={() => handleRemoveRemarkDocument('degree14')}
+                        className="size-6 text-slate-400 hover:text-rose-600"
+                        title="Remove attached remark document"
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    )}
                   </div>
                 ) : (
                   <Button
                     variant="outline"
                     size="sm"
+                    disabled={isReadOnly || !isStageActiveForRole}
                     onClick={() =>
                       setUploadRemarkModal({
                         isOpen: true,
@@ -1205,7 +1252,7 @@ export function ConsolidatedCommentsAndActionFooter({
                         fileNote: '',
                       })
                     }
-                    className="h-8 w-full gap-1.5 border-dashed border-slate-300 bg-white text-xs text-slate-700 hover:border-emerald-600 hover:text-emerald-800"
+                    className="h-8 w-full gap-1.5 border-dashed border-slate-300 bg-white text-xs text-slate-700 hover:border-emerald-600 hover:text-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Upload className="size-3.5" />
                     <span>Upload Remark (14-Year Document)</span>
@@ -1234,7 +1281,9 @@ export function ConsolidatedCommentsAndActionFooter({
                 </div>
 
                 <div className="space-y-2.5 text-xs">
-                  <label className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-emerald-200 hover:bg-white'}`}>
+                  <label
+                    className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-emerald-200 hover:bg-white'}`}
+                  >
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
@@ -1243,7 +1292,7 @@ export function ConsolidatedCommentsAndActionFooter({
                         onChange={() =>
                           handleChecklistToggle('degree16', 'transcript')
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       <span className="font-medium text-slate-800">
                         Official University Transcript
@@ -1260,7 +1309,9 @@ export function ConsolidatedCommentsAndActionFooter({
                     )}
                   </label>
 
-                  <label className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-emerald-200 hover:bg-white'}`}>
+                  <label
+                    className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-emerald-200 hover:bg-white'}`}
+                  >
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
@@ -1272,7 +1323,7 @@ export function ConsolidatedCommentsAndActionFooter({
                             'provisionalCertificate'
                           )
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       <span className="font-medium text-slate-800">
                         Convocation Degree Parchment / Provisional
@@ -1289,7 +1340,9 @@ export function ConsolidatedCommentsAndActionFooter({
                     )}
                   </label>
 
-                  <label className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-emerald-200 hover:bg-white'}`}>
+                  <label
+                    className={`flex items-center justify-between rounded-lg border border-transparent p-2 transition-colors ${isReadOnly || !isStageActiveForRole ? 'cursor-not-allowed opacity-80' : 'cursor-pointer hover:border-emerald-200 hover:bg-white'}`}
+                  >
                     <div className="flex items-center gap-2.5">
                       <input
                         type="checkbox"
@@ -1301,7 +1354,7 @@ export function ConsolidatedCommentsAndActionFooter({
                             'equivalenceCertificate'
                           )
                         }
-                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed"
+                        className="size-4 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
                       />
                       <span className="font-medium text-slate-800">
                         Equivalence Certificate of HEC
@@ -1338,20 +1391,23 @@ export function ConsolidatedCommentsAndActionFooter({
                         </span>
                       </div>
                     </div>
-                    <Button
-                      size="icon"
-                      variant="ghost"
-                      onClick={() => handleRemoveRemarkDocument('degree16')}
-                      className="size-6 text-slate-400 hover:text-rose-600"
-                      title="Remove attached remark document"
-                    >
-                      <X className="size-3.5" />
-                    </Button>
+                    {!isReadOnly && isStageActiveForRole && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        onClick={() => handleRemoveRemarkDocument('degree16')}
+                        className="size-6 text-slate-400 hover:text-rose-600"
+                        title="Remove attached remark document"
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    )}
                   </div>
                 ) : (
                   <Button
                     variant="outline"
                     size="sm"
+                    disabled={isReadOnly || !isStageActiveForRole}
                     onClick={() =>
                       setUploadRemarkModal({
                         isOpen: true,
@@ -1360,7 +1416,7 @@ export function ConsolidatedCommentsAndActionFooter({
                         fileNote: '',
                       })
                     }
-                    className="h-8 w-full gap-1.5 border-dashed border-[#13c2b6]/40 bg-white text-xs font-semibold text-[#009588] hover:border-[#13c2b6] hover:bg-[#13c2b6]/10"
+                    className="h-8 w-full gap-1.5 border-dashed border-[#13c2b6]/40 bg-white text-xs font-semibold text-[#009588] hover:border-[#13c2b6] hover:bg-[#13c2b6]/10 disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Upload className="size-3.5" />
                     <span>Upload Remark (16-Year Supporting Docket)</span>
@@ -1584,7 +1640,7 @@ export function ConsolidatedCommentsAndActionFooter({
           <div>
             <h4 className="font-orbitron flex items-center gap-2 text-sm font-bold text-[#000000]">
               <Send className="size-4 text-[#13c2b6]" />
-              Role Workflow Action Panel (Synapark BPMN Transitions)
+              Role Workflow Action Panel (WIRE BPMN Transitions)
             </h4>
             <p className="text-xs text-[#666666]">
               Permitted state transitions under active session credential:{' '}
@@ -1608,8 +1664,9 @@ export function ConsolidatedCommentsAndActionFooter({
               <AlertTriangle className="size-4 shrink-0 text-amber-600" />
               <span>
                 Read-Only Mode: This application is currently at phase{' '}
-                <strong>{application.currentState}</strong>. Editing,
-                checklist changes, and approval actions are restricted until assigned to your queue.
+                <strong>{application.currentState}</strong>. Editing, checklist
+                changes, and approval actions are restricted until assigned to
+                your queue.
               </span>
             </div>
           ) : (
@@ -1961,7 +2018,7 @@ export function ConsolidatedCommentsAndActionFooter({
 
       {/* =========================================================================
           MODAL 2: TRANSITION OUTCOME & RECEIPT / BPMN JSON PAYLOAD PREVIEW
-          Displays HEC Official Attestation Receipt and Synapark BPMN REST preview.
+          Displays HEC Official Attestation Receipt and WIRE BPMN REST preview.
          ========================================================================= */}
       <Dialog
         open={!!payloadPreview}
@@ -1998,7 +2055,7 @@ export function ConsolidatedCommentsAndActionFooter({
                       : 'text-slate-500 hover:text-slate-900'
                   }`}
                 >
-                  Synapark JSON (200 OK)
+                  WIRE JSON (200 OK)
                 </button>
               </div>
             </div>
@@ -2119,7 +2176,7 @@ export function ConsolidatedCommentsAndActionFooter({
             </div>
           )}
 
-          {/* Tab 2: Synapark BPMN Transition Payload JSON (for developer verification) */}
+          {/* Tab 2: WIRE BPMN Transition Payload JSON (for developer verification) */}
           {viewTab === 'JSON' && (
             <div className="space-y-2 py-2">
               <div className="flex items-center justify-between font-mono text-[11px] text-slate-500">

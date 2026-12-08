@@ -1,3 +1,4 @@
+import { sessionFetch } from '@/lib/portal-session';
 import {
   AttestedDocumentChecklist,
   AuditTrailEntry,
@@ -41,10 +42,6 @@ function getAuthHeaders(): Record<string, string> {
   }
   return headers;
 }
-
-let workingStaffMembers: StaffMember[] = [];
-let workingLeaveRequests: StaffLeaveRequest[] = [];
-let workingDelegations: TaskDelegation[] = [];
 
 /**
  * Helper to determine semantic status pill from workflow state
@@ -134,7 +131,7 @@ export function getPersonalMismatches(
 /**
  * Maps a real database Application entity to the HECApplication shape expected by UI components.
  */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+
 export function mapBackendApplicationToHECApplication(
   raw: any
 ): HECApplication {
@@ -142,6 +139,37 @@ export function mapBackendApplicationToHECApplication(
   const profileSnapshot = raw.profile_snapshot || {};
   const student = raw.student || {};
   const documentsPayload = raw.documents_payload || {};
+  const rawDocs = Array.isArray(raw.documents) ? raw.documents : [];
+
+  const resolveDocUrl = (docTypes: string[], fallbackVal: unknown): string => {
+    const matched = rawDocs.find((d: any) =>
+      docTypes.some(
+        (t) => String(d.document_type || '').toLowerCase() === t.toLowerCase()
+      )
+    );
+    if (matched?.id) {
+      const extHint =
+        String(matched.mime_type || '').toLowerCase() === 'application/pdf'
+          ? '?ext=.pdf'
+          : '';
+      return `${API_BASE_URL}/api/v1/staff/documents/${matched.id}/download${extHint}`;
+    }
+    if (Array.isArray(fallbackVal) && fallbackVal[0]?.uploadId) {
+      const extHint =
+        String(fallbackVal[0]?.type || '').toLowerCase() === 'application/pdf'
+          ? '?ext=.pdf'
+          : '';
+      return `${API_BASE_URL}/api/v1/staff/documents/${fallbackVal[0].uploadId}/download${extHint}`;
+    }
+    if (typeof fallbackVal === 'string' && fallbackVal.trim() !== '') {
+      const m = fallbackVal.match(/\/documents\/([0-9a-f-]{36})/i);
+      if (m?.[1]) {
+        return `${API_BASE_URL}/api/v1/staff/documents/${m[1]}/download`;
+      }
+      return fallbackVal;
+    }
+    return '';
+  };
 
   // Infer workflow state
   let currentState: HECApplication['currentState'] = 'PENDING_SCRUTINY';
@@ -150,24 +178,34 @@ export function mapBackendApplicationToHECApplication(
   } else {
     const rawStatus = (raw.status || '').toLowerCase();
     const rawStep = (raw.current_step_name || '').toLowerCase();
+    const processStep = (raw.current_process_step || '').toLowerCase();
 
     if (rawStatus === 'approved') {
       currentState = 'ATTESTED_COMPLETED';
     } else if (rawStatus === 'rejected' || rawStatus === 'terminated') {
       currentState = 'REJECTED';
-    } else if (rawStatus === 'revision_required') {
+    } else if (
+      rawStatus === 'resubmit_required' ||
+      rawStatus === 'revision_required'
+    ) {
       currentState = 'REVISION_REQUESTED';
-    } else if (rawStatus === 'under_approval') {
+    } else if (rawStatus === 'in_progress' || rawStatus === 'under_approval') {
       if (
+        processStep === 'university_l2' ||
         rawStep.includes('l2') ||
         rawStep.includes('director') ||
         rawStep.includes('deputy')
       ) {
         currentState = 'PENDING_CONTROLLER_L2';
-      } else if (rawStep.includes('attestation')) {
+      } else if (
+        processStep === 'hec_attestation' ||
+        rawStep.includes('attestation')
+      ) {
         currentState = 'PENDING_ATTESTATION';
-      } else {
+      } else if (processStep === 'university_l1' || rawStep.includes('l1')) {
         currentState = 'PENDING_CONTROLLER_L1';
+      } else {
+        currentState = 'IN_SCRUTINY';
       }
     } else {
       currentState = raw.user_id ? 'IN_SCRUTINY' : 'PENDING_SCRUTINY';
@@ -209,13 +247,18 @@ export function mapBackendApplicationToHECApplication(
     student.email ||
     profileSnapshot.email ||
     'student@hec.gov.pk';
-  const dateOfBirth = degreeDetails.date_of_birth ||
+  const dateOfBirth =
+    degreeDetails.date_of_birth ||
     degreeDetails.dateOfBirth ||
-    (student.date_of_birth ? String(student.date_of_birth).split('T')[0] : null) ||
+    (student.date_of_birth
+      ? String(student.date_of_birth).split('T')[0]
+      : null) ||
     profileSnapshot.date_of_birth ||
     '2000-01-01';
-  const gender = (degreeDetails.gender || student.gender || profileSnapshot.gender || 'Male') as
-    'Male' | 'Female' | 'Other';
+  const gender = (degreeDetails.gender ||
+    student.gender ||
+    profileSnapshot.gender ||
+    'Male') as 'Male' | 'Female' | 'Other';
 
   const personalDetails = {
     fullName,
@@ -229,19 +272,22 @@ export function mapBackendApplicationToHECApplication(
     gender,
     emailAddress,
     dateOfExpiry: degreeDetails.date_of_expiry || '2032-12-31',
-    profilePictureUrl:
-      degreeDetails.personal_avatar ||
-      documentsPayload.personal_avatar?.file_url ||
-      raw.student?.avatar ||
-      '',
+    profilePictureUrl: resolveDocUrl(['personal_avatar'], null),
   };
 
   const nadraData = {
     ...personalDetails,
     verificationStatus: (degreeDetails.nadra_verification_status ||
-      (raw.student?.dynamic_attributes?.is_cnic_verified ? 'VERIFIED' : 'UNVERIFIED')) as 'VERIFIED' | 'MISMATCH' | 'UNVERIFIED',
-    verifiedAt: degreeDetails.nadra_verified_at || raw.submitted_at || new Date().toISOString(),
-    trackingId: degreeDetails.nadra_tracking_id || `NADRA-VER-${student.id || raw.id?.slice(0, 6) || '99100'}`,
+      (raw.student?.dynamic_attributes?.is_cnic_verified
+        ? 'VERIFIED'
+        : 'UNVERIFIED')) as 'VERIFIED' | 'MISMATCH' | 'UNVERIFIED',
+    verifiedAt:
+      degreeDetails.nadra_verified_at ||
+      raw.submitted_at ||
+      new Date().toISOString(),
+    trackingId:
+      degreeDetails.nadra_tracking_id ||
+      `NADRA-VER-${student.id || raw.id?.slice(0, 6) || '99100'}`,
   };
 
   // Build Academic Records
@@ -267,19 +313,29 @@ export function mapBackendApplicationToHECApplication(
       id: `ACAD-SSC-${raw.id}`,
       level: 'SSC',
       levelLabel: 'Secondary School Certificate (Matriculation)',
-      degreeTitle: degreeDetails.matric_major || 'Science (Matriculation)',
-      institutionName:
-        degreeDetails.matric_institute || 'High School / Model School',
-      boardOrUniversity:
-        degreeDetails.matric_board || 'Board of Intermediate & Secondary Education',
-      registrationNo:
-        degreeDetails.matric_roll_number || `SSC-${raw.id?.slice(0, 6)}`,
+      degreeTitle: degreeDetails.matric_major || 'Matriculation',
+      institutionName: degreeDetails.matric_institute || 'N/A',
+      boardOrUniversity: degreeDetails.matric_board || 'N/A',
+      registrationNo: degreeDetails.matric_roll_number || 'N/A',
       rollNo: degreeDetails.matric_roll_number || 'N/A',
-      passingYear: passingYear - 6,
-      totalMarks: 1100,
-      obtainedMarks: 940,
-      cgpaOrDivision: 'A+ (85.5%)',
-      majorSubjects: ['Mathematics', 'Physics', 'Chemistry', 'Biology/CS'],
+      passingYear:
+        parseInt(
+          String(degreeDetails.matric_passing_year || passingYear - 6),
+          10
+        ) || 0,
+      totalMarks:
+        parseFloat(String(degreeDetails.matric_total_marks || '0')) || 0,
+      obtainedMarks:
+        parseFloat(String(degreeDetails.matric_obtained_marks || '0')) || 0,
+      cgpaOrDivision:
+        degreeDetails.matric_grade ||
+        degreeDetails.matric_percentage ||
+        (degreeDetails.matric_obtained_marks && degreeDetails.matric_total_marks
+          ? `${degreeDetails.matric_obtained_marks} / ${degreeDetails.matric_total_marks}`
+          : 'N/A'),
+      majorSubjects: degreeDetails.matric_major
+        ? [degreeDetails.matric_major]
+        : [],
       documents: {
         marksheetUrl: degreeDetails.upload_ssc_certificate || '',
         degreeUrl: degreeDetails.upload_ssc_certificate || '',
@@ -289,19 +345,29 @@ export function mapBackendApplicationToHECApplication(
       id: `ACAD-HSSC-${raw.id}`,
       level: 'HSSC',
       levelLabel: 'Higher Secondary School Certificate (Intermediate)',
-      degreeTitle: degreeDetails.inter_major || 'F.Sc Pre-Engineering',
-      institutionName:
-        degreeDetails.inter_institute || 'Intermediate College',
-      boardOrUniversity:
-        degreeDetails.inter_board || 'Board of Intermediate & Secondary Education',
-      registrationNo:
-        degreeDetails.inter_roll_number || `HSSC-${raw.id?.slice(0, 6)}`,
+      degreeTitle: degreeDetails.inter_major || 'Intermediate',
+      institutionName: degreeDetails.inter_institute || 'N/A',
+      boardOrUniversity: degreeDetails.inter_board || 'N/A',
+      registrationNo: degreeDetails.inter_roll_number || 'N/A',
       rollNo: degreeDetails.inter_roll_number || 'N/A',
-      passingYear: passingYear - 4,
-      totalMarks: 1100,
-      obtainedMarks: 915,
-      cgpaOrDivision: 'A (83.2%)',
-      majorSubjects: ['Mathematics', 'Physics', 'Chemistry'],
+      passingYear:
+        parseInt(
+          String(degreeDetails.inter_passing_year || passingYear - 4),
+          10
+        ) || 0,
+      totalMarks:
+        parseFloat(String(degreeDetails.inter_total_marks || '0')) || 0,
+      obtainedMarks:
+        parseFloat(String(degreeDetails.inter_obtained_marks || '0')) || 0,
+      cgpaOrDivision:
+        degreeDetails.inter_grade ||
+        degreeDetails.inter_percentage ||
+        (degreeDetails.inter_obtained_marks && degreeDetails.inter_total_marks
+          ? `${degreeDetails.inter_obtained_marks} / ${degreeDetails.inter_total_marks}`
+          : 'N/A'),
+      majorSubjects: degreeDetails.inter_major
+        ? [degreeDetails.inter_major]
+        : [],
       documents: {
         marksheetUrl: degreeDetails.upload_hssc_certificate || '',
         degreeUrl: degreeDetails.upload_hssc_certificate || '',
@@ -319,26 +385,31 @@ export function mapBackendApplicationToHECApplication(
       registrationNo:
         degreeDetails.degree_roll_number ||
         degreeDetails.registration_roll_number ||
-        `REG-${raw.id?.slice(0, 8)}`,
+        'N/A',
       rollNo: degreeDetails.degree_roll_number || 'N/A',
       passingYear,
       totalMarks:
-        parseFloat(String(degreeDetails.degree_total_marks_cgpa || '4.0')) || 4.0,
+        parseFloat(String(degreeDetails.degree_total_marks_cgpa || '0')) || 0,
       obtainedMarks:
-        parseFloat(String(degreeDetails.degree_obtained_marks_cgpa || '3.5')) || 3.5,
-      cgpaOrDivision: `CGPA ${degreeDetails.degree_obtained_marks_cgpa || '3.5'} / ${degreeDetails.degree_total_marks_cgpa || '4.0'}`,
-      majorSubjects: [
-        degreeDetails.degree_major || programTitle,
-      ],
+        parseFloat(String(degreeDetails.degree_obtained_marks_cgpa || '0')) ||
+        0,
+      cgpaOrDivision:
+        degreeDetails.degree_obtained_marks_cgpa &&
+        degreeDetails.degree_total_marks_cgpa
+          ? `CGPA ${degreeDetails.degree_obtained_marks_cgpa} / ${degreeDetails.degree_total_marks_cgpa}`
+          : 'N/A',
+      majorSubjects: [degreeDetails.degree_major || programTitle],
       documents: {
-        marksheetUrl:
+        marksheetUrl: resolveDocUrl(
+          ['upload_original_transcript', 'TRANSCRIPT'],
           degreeDetails.upload_original_transcript ||
-          documentsPayload.official_transcript?.file_url ||
-          '',
-        degreeUrl:
+            documentsPayload.official_transcript?.file_url
+        ),
+        degreeUrl: resolveDocUrl(
+          ['upload_original_degree', 'ORIGINAL_DEGREE'],
           degreeDetails.upload_original_degree ||
-          documentsPayload.degree_certificate?.file_url ||
-          '',
+            documentsPayload.degree_certificate?.file_url
+        ),
       },
     },
   ];
@@ -359,27 +430,84 @@ export function mapBackendApplicationToHECApplication(
   const checklist = degreeDetails.checklist || defaultChecklist;
 
   // Remarks
-  const remarks: FieldRemark[] = Array.isArray(degreeDetails.remarks)
-    ? degreeDetails.remarks
-    : [];
+  const inferRemarkCategory = (title: string): FieldRemark['category'] => {
+    const t = title.toLowerCase();
+    if (t.includes('ssc') || t.includes('matric')) return 'SSC Certificate';
+    if (t.includes('hssc') || t.includes('inter')) return 'HSSC Certificate';
+    if (
+      t.includes('passing year') ||
+      t.includes('cgpa') ||
+      t.includes('division') ||
+      t.includes('degree') ||
+      t.includes('board') ||
+      t.includes('university') ||
+      t.includes('roll') ||
+      t.includes('major') ||
+      t.includes('marks')
+    ) {
+      return is14 ? 'Degree (14 Year)' : 'Degree (16 Year)';
+    }
+    return 'Personal Details';
+  };
+
+  const remarkMetaMap = (degreeDetails.remark_meta || {}) as Record<
+    string,
+    any
+  >;
+  const remarks: FieldRemark[] = Array.isArray(raw.remarks)
+    ? raw.remarks.map((r: any) => {
+        const meta = remarkMetaMap[String(r.id)] || {};
+        const ft = r.fieldTitle || r.field_key || r.fieldName || '';
+        return {
+          id: String(r.id),
+          category: meta.category || r.category || inferRemarkCategory(ft),
+          fieldTitle: ft,
+          fieldName: r.field_key || r.fieldName || ft,
+          fieldLabel: r.fieldLabel || ft,
+          claimedValue: meta.claimedValue || r.claimedValue || '',
+          severity: meta.severity || r.severity || 'discrepancy',
+          comment: r.comment || '',
+          stage: meta.stage || r.stage || 'PENDING_SCRUTINY',
+          authorUserId: r.user_id ? String(r.user_id) : undefined,
+          authorName:
+            meta.authorName || r.user?.full_name || r.authorName || 'Officer',
+          authorRole: meta.authorRole || r.authorRole || 'ROLE_HEC_SCRUTINY',
+          createdAt: r.created_at || r.createdAt || new Date().toISOString(),
+        };
+      })
+    : Array.isArray(degreeDetails.remarks)
+      ? degreeDetails.remarks
+      : [];
 
   // Audit Trail
-  const auditTrail: AuditTrailEntry[] = Array.isArray(degreeDetails.audit_trail)
-    ? degreeDetails.audit_trail
-    : [
-        {
-          id: `AUD-INIT-${raw.id}`,
-          timestamp:
-            raw.submitted_at || raw.created_at || new Date().toISOString(),
-          authorName: fullName,
+  const auditTrail: AuditTrailEntry[] =
+    Array.isArray(raw.histories) && raw.histories.length > 0
+      ? raw.histories.map((h: any) => ({
+          id: String(h.id),
+          timestamp: h.created_at || new Date().toISOString(),
+          authorName: h.actor_type || 'Officer',
           authorRole: 'ROLE_HEC_SCRUTINY',
-          action: 'APPLICATION_SUBMITTED',
+          action: h.step_name || h.to_status || 'UPDATED',
           previousState: 'PENDING_SCRUTINY',
           newState: currentState,
-          comments:
-            'Application submitted through HEC Student Portal and validated via SynapArk DMN.',
-        },
-      ];
+          comments: h.notes || '',
+        }))
+      : Array.isArray(degreeDetails.audit_trail)
+        ? degreeDetails.audit_trail
+        : [
+            {
+              id: `AUD-INIT-${raw.id}`,
+              timestamp:
+                raw.submitted_at || raw.created_at || new Date().toISOString(),
+              authorName: fullName,
+              authorRole: 'ROLE_HEC_SCRUTINY',
+              action: 'APPLICATION_SUBMITTED',
+              previousState: 'PENDING_SCRUTINY',
+              newState: currentState,
+              comments:
+                'Application submitted through HEC Student Portal and validated via WIRE DMN.',
+            },
+          ];
 
   const submissionDate =
     raw.submitted_at || raw.created_at || new Date().toISOString();
@@ -389,7 +517,8 @@ export function mapBackendApplicationToHECApplication(
 
   return {
     id: String(raw.id),
-    trackingNumber: degreeDetails.tracking_id || raw.application_number || String(raw.id),
+    trackingNumber:
+      degreeDetails.tracking_id || raw.application_number || String(raw.id),
     processInstanceId: raw.workflow_instance_id || `synapark-proc-${raw.id}`,
     targetDegreeLevel: is14 ? '14-Year Degree' : '16-Year Degree',
     targetDegreeTitle: programTitle,
@@ -404,17 +533,71 @@ export function mapBackendApplicationToHECApplication(
     nadraData,
     academicRecords,
     personalDocuments: {
-      cnicFrontUrl:
-        degreeDetails.upload_cnic_front ||
-        documentsPayload.cnic_copy?.file_url ||
-        '',
-      cnicBackUrl:
-        degreeDetails.upload_cnic_back ||
-        '',
-      nikahOrDisabilityCertificateUrl:
-        degreeDetails.upload_disability_certificate ||
-        '',
+      cnicFrontUrl: resolveDocUrl(
+        ['upload_cnic_front', 'CNIC_FRONT_BACK'],
+        degreeDetails.upload_cnic_front || documentsPayload.cnic_copy?.file_url
+      ),
+      cnicBackUrl: resolveDocUrl(
+        ['upload_cnic_back'],
+        degreeDetails.upload_cnic_back
+      ),
+      nikahOrDisabilityCertificateUrl: resolveDocUrl(
+        ['upload_disability_certificate', 'upload_other_document'],
+        degreeDetails.upload_disability_certificate
+      ),
     },
+    uploadedDocuments: (() => {
+      const labelMap: Record<string, string> = {
+        upload_original_degree: 'Original Degree',
+        ORIGINAL_DEGREE: 'Original Degree',
+        upload_original_transcript: 'Original Transcript',
+        TRANSCRIPT: 'Original Transcript',
+        upload_provisional_cert: 'Provisional Certificate',
+        upload_equivalence_cert: 'Equivalence Certificate',
+        upload_cnic_front: 'CNIC Front',
+        upload_cnic_back: 'CNIC Back',
+        CNIC_FRONT_BACK: 'CNIC Copy',
+        upload_other_document: 'Other Document',
+        personal_avatar: 'Profile Picture',
+      };
+
+      // Keep the latest uploaded file per document_type (or matching uploadId in degree_details)
+      const latestByType = new Map<string, any>();
+      const sorted = [...rawDocs].sort((a, b) =>
+        String(b.created_at || b.id).localeCompare(String(a.created_at || a.id))
+      );
+      for (const d of sorted) {
+        const dt = String(d.document_type || 'document');
+        const ddVal = degreeDetails[dt];
+        const preferredId = Array.isArray(ddVal) ? ddVal[0]?.uploadId : null;
+        if (preferredId && String(d.id) === String(preferredId)) {
+          latestByType.set(dt, d);
+        } else if (!latestByType.has(dt)) {
+          latestByType.set(dt, d);
+        }
+      }
+
+      return Array.from(latestByType.values()).map((d: any) => {
+        const dt = String(d.document_type || 'document');
+        const fallbackLabel = dt
+          .replace(/^upload_/, '')
+          .replace(/_/g, ' ')
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+        const extHint =
+          String(d.mime_type || '').toLowerCase() === 'application/pdf'
+            ? '?ext=.pdf'
+            : '';
+        return {
+          id: String(d.id),
+          documentType: dt,
+          label: labelMap[dt] || fallbackLabel,
+          originalName: String(d.original_name || dt),
+          mimeType: String(d.mime_type || ''),
+          storageDisk: String(d.disk || ''),
+          url: `${API_BASE_URL}/api/v1/staff/documents/${d.id}/download${extHint}`,
+        };
+      });
+    })(),
     checklist,
     remarks,
     auditTrail,
@@ -428,7 +611,7 @@ export function mapBackendApplicationToHECApplication(
 }
 
 /**
- * Primary workflow engine API client coordinating with HEC Backend and SynapArk.
+ * Primary workflow engine API client coordinating with HEC Backend and WIRE.
  */
 export const workflowEngine = {
   /**
@@ -445,12 +628,12 @@ export const workflowEngine = {
         params.set('university_id', universityId);
       }
       const url = `${API_BASE_URL}/api/v1/applications${params.toString() ? `?${params.toString()}` : ''}`;
-      const res = await fetch(url, {
+      const res = await sessionFetch(url, {
         headers: getAuthHeaders(),
       });
 
       if (!res.ok) {
-        console.error('Failed to fetch applications from backend:', res.status);
+        console.warn('Failed to fetch applications from backend:', res.status);
         return [];
       }
 
@@ -511,7 +694,7 @@ export const workflowEngine = {
 
       return results;
     } catch (err) {
-      console.error('Error in getTasksByRole:', err);
+      console.warn('Error in getTasksByRole:', err);
       return [];
     }
   },
@@ -523,7 +706,7 @@ export const workflowEngine = {
     applicationId: string
   ): Promise<HECApplication | null> {
     try {
-      const res = await fetch(
+      const res = await sessionFetch(
         `${API_BASE_URL}/api/v1/applications/${applicationId}`,
         {
           headers: getAuthHeaders(),
@@ -541,7 +724,7 @@ export const workflowEngine = {
 
       return mapBackendApplicationToHECApplication(json.data);
     } catch (err) {
-      console.error(`Failed to get application ${applicationId}:`, err);
+      console.warn(`Failed to get application ${applicationId}:`, err);
       return null;
     }
   },
@@ -553,7 +736,7 @@ export const workflowEngine = {
     applicationId: string,
     remarkInput: Omit<FieldRemark, 'id' | 'createdAt'> & { id?: string }
   ): Promise<FieldRemark> {
-    const res = await fetch(
+    const res = await sessionFetch(
       `${API_BASE_URL}/api/v1/applications/${applicationId}/remarks`,
       {
         method: 'POST',
@@ -563,7 +746,10 @@ export const workflowEngine = {
     );
 
     if (!res.ok) {
-      throw new Error(`Failed to save remark: ${res.statusText}`);
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(
+        errJson.message || `Failed to save remark: ${res.statusText}`
+      );
     }
 
     const json = await res.json();
@@ -575,17 +761,35 @@ export const workflowEngine = {
    */
   async deleteFieldRemark(
     applicationId: string,
-    remarkId: string
+    remarkId: string,
+    actorRole?: RoleType
   ): Promise<boolean> {
-    const res = await fetch(
-      `${API_BASE_URL}/api/v1/applications/${applicationId}/remarks/${remarkId}`,
+    const params = new URLSearchParams();
+    if (actorRole) {
+      params.set('actorRole', actorRole);
+    }
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const headers = getAuthHeaders();
+    if (actorRole) {
+      headers['X-Actor-Role'] = actorRole;
+    }
+
+    const res = await sessionFetch(
+      `${API_BASE_URL}/api/v1/applications/${applicationId}/remarks/${remarkId}${qs}`,
       {
         method: 'DELETE',
-        headers: getAuthHeaders(),
+        headers,
       }
     );
 
-    return res.ok;
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(
+        errJson.message || `Failed to delete remark: ${res.statusText}`
+      );
+    }
+
+    return true;
   },
 
   /**
@@ -595,7 +799,7 @@ export const workflowEngine = {
     applicationId: string,
     checklistUpdates: Partial<AttestedDocumentChecklist>
   ): Promise<AttestedDocumentChecklist> {
-    const res = await fetch(
+    const res = await sessionFetch(
       `${API_BASE_URL}/api/v1/applications/${applicationId}/checklist`,
       {
         method: 'POST',
@@ -618,7 +822,7 @@ export const workflowEngine = {
   async transitionApplicationState(
     input: WorkflowTransitionInput
   ): Promise<WorkflowTransitionResult> {
-    const res = await fetch(
+    const res = await sessionFetch(
       `${API_BASE_URL}/api/v1/applications/${input.applicationId}/transition`,
       {
         method: 'POST',
@@ -681,10 +885,13 @@ export const workflowEngine = {
     if (!app) throw new Error(`Application ${applicationId} not found`);
 
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/applications/${applicationId}/nadra-refresh`, {
-        method: 'POST',
-        headers: getAuthHeaders(),
-      });
+      const res = await sessionFetch(
+        `${API_BASE_URL}/api/v1/applications/${applicationId}/nadra-refresh`,
+        {
+          method: 'POST',
+          headers: getAuthHeaders(),
+        }
+      );
       if (res.ok) {
         const json = await res.json();
         if (json.data?.verifiedAt) {
@@ -710,16 +917,21 @@ export const workflowEngine = {
   /**
    * Fetches the dynamic list of accredited universities from the University Module
    */
-  async getUniversities(): Promise<Array<{ id: string; name: string; short_code: string }>> {
+  async getUniversities(
+    assignedOnly = false
+  ): Promise<Array<{ id: string; name: string; short_code: string }>> {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/universities/dropdown`, {
-        headers: getAuthHeaders(),
-      });
+      const res = await sessionFetch(
+        `${API_BASE_URL}/api/v1/${assignedOnly ? 'worker/universities' : 'universities/dropdown'}`,
+        {
+          headers: getAuthHeaders(),
+        }
+      );
       if (!res.ok) return [];
       const json = await res.json();
       return Array.isArray(json.data) ? json.data : [];
     } catch (err) {
-      console.error('Failed to fetch universities dropdown:', err);
+      console.warn('Failed to fetch universities dropdown:', err);
       return [];
     }
   },
@@ -727,8 +939,15 @@ export const workflowEngine = {
   /**
    * Calculates dashboard KPI counts and metrics from real applications
    */
-  async getDashboardMetrics(role?: RoleType, universityId?: string): Promise<DashboardMetrics> {
-    const apps = await this.getTasksByRole(role || 'ROLE_HEC_MANAGER', undefined, universityId);
+  async getDashboardMetrics(
+    role?: RoleType,
+    universityId?: string
+  ): Promise<DashboardMetrics> {
+    const apps = await this.getTasksByRole(
+      role || 'ROLE_HEC_MANAGER',
+      undefined,
+      universityId
+    );
 
     const totalApplications = apps.length;
     const pendingCount = apps.filter(
@@ -791,9 +1010,12 @@ export const workflowEngine = {
    */
   async getStaffMembers(): Promise<StaffMember[]> {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/workload/overview`, {
-        headers: getAuthHeaders(),
-      });
+      const res = await sessionFetch(
+        `${API_BASE_URL}/api/v1/workload/overview`,
+        {
+          headers: getAuthHeaders(),
+        }
+      );
       if (res.ok) {
         const json = await res.json();
         if (
@@ -816,7 +1038,7 @@ export const workflowEngine = {
               id: String(o.id),
               name: o.name,
               email: o.email,
-              avatar: `/mock-documents/avatar-${((Number(o.id) || 1) % 6) + 1}.png`,
+              avatar: '',
               roles: (o.roles || []).map((r: string) => {
                 const lower = r.toLowerCase();
                 if (lower.includes('scrutiny')) return 'ROLE_HEC_SCRUTINY';
@@ -844,10 +1066,10 @@ export const workflowEngine = {
           );
         }
       }
-    } catch {
-      // fallback to mock store
+    } catch (err) {
+      console.warn('Failed to load staff members from backend:', err);
     }
-    return JSON.parse(JSON.stringify(workingStaffMembers));
+    return [];
   },
 
   /**
@@ -855,12 +1077,12 @@ export const workflowEngine = {
    */
   async getLeaveRequests(): Promise<StaffLeaveRequest[]> {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/leaves`, {
+      const res = await sessionFetch(`${API_BASE_URL}/api/v1/leaves`, {
         headers: getAuthHeaders(),
       });
       if (res.ok) {
         const json = await res.json();
-        if (Array.isArray(json.data) && json.data.length > 0) {
+        if (Array.isArray(json.data)) {
           return json.data.map(
             (l: {
               id: string | number;
@@ -899,9 +1121,9 @@ export const workflowEngine = {
                       ? 'Rejected'
                       : 'Pending Approval',
                 pendingTasks: {
-                  scrutinyTasks: 3,
+                  scrutinyTasks: 0,
                   attestationTasks: 0,
-                  totalTasks: 3,
+                  totalTasks: 0,
                 },
                 delegatedTasksCount: 0,
                 appliedAt: l.created_at || new Date().toISOString(),
@@ -910,27 +1132,32 @@ export const workflowEngine = {
           );
         }
       }
-    } catch {
-      // fallback
+    } catch (err) {
+      console.warn('Failed to load leave requests from backend:', err);
     }
-    return JSON.parse(JSON.stringify(workingLeaveRequests));
+    return [];
   },
 
   /**
-   * Retrieves summary KPI metrics for Manager Leave & Delegation workspace
+   * Retrieves summary KPI metrics for Manager Leave & Delegation workspace from live data
    */
   async getLeaveAndDelegationKpis(): Promise<LeaveAndDelegationKpis> {
-    const pendingLeaveRequests = workingLeaveRequests.filter(
+    const [leaves, staff] = await Promise.all([
+      this.getLeaveRequests(),
+      this.getStaffMembers(),
+    ]);
+
+    const pendingLeaveRequests = leaves.filter(
       (l) => l.status === 'Pending Approval'
     ).length;
-    const approvedActiveLeaves = workingLeaveRequests.filter(
+    const approvedActiveLeaves = leaves.filter(
       (l) => l.status === 'Approved' || l.status === 'Active On Leave'
     ).length;
-    const staffCurrentlyOnLeave = workingStaffMembers.filter(
+    const staffCurrentlyOnLeave = staff.filter(
       (s) => s.currentStatus === 'ON_LEAVE'
     ).length;
 
-    const unassignedAtRiskTasks = workingLeaveRequests
+    const unassignedAtRiskTasks = leaves
       .filter(
         (l) => l.status === 'Pending Approval' || l.status === 'Active On Leave'
       )
@@ -948,7 +1175,7 @@ export const workflowEngine = {
       pendingLeaveRequests,
       approvedActiveLeaves,
       staffCurrentlyOnLeave,
-      unassignedAtRiskTasks: unassignedAtRiskTasks || 0,
+      unassignedAtRiskTasks,
     };
   },
 
@@ -960,8 +1187,9 @@ export const workflowEngine = {
     status: LeaveStatus,
     managerRemarks?: string
   ): Promise<StaffLeaveRequest> {
-    try {
-      await fetch(`${API_BASE_URL}/api/v1/leaves/${leaveId}/status`, {
+    const res = await sessionFetch(
+      `${API_BASE_URL}/api/v1/leaves/${leaveId}/status`,
+      {
         method: 'PATCH',
         headers: getAuthHeaders(),
         body: JSON.stringify({
@@ -971,36 +1199,34 @@ export const workflowEngine = {
               : status === 'Rejected'
                 ? 'REJECTED'
                 : 'PENDING',
+          manager_remarks: managerRemarks,
         }),
-      });
-    } catch {
-      // ignore
-    }
-
-    const index = workingLeaveRequests.findIndex((l) => l.id === leaveId);
-    if (index === -1) {
-      throw new Error(`Leave request ${leaveId} not found`);
-    }
-
-    const leave = workingLeaveRequests[index];
-    leave.status = status;
-    leave.reviewedAt = new Date().toISOString();
-    if (managerRemarks) {
-      leave.managerRemarks = managerRemarks;
-    }
-
-    const staffIndex = workingStaffMembers.findIndex(
-      (s) => s.id === leave.staffId
-    );
-    if (staffIndex !== -1) {
-      if (status === 'Approved' || status === 'Active On Leave') {
-        workingStaffMembers[staffIndex].currentStatus = 'ON_LEAVE';
-      } else if (status === 'Rejected') {
-        workingStaffMembers[staffIndex].currentStatus = 'ACTIVE';
       }
+    );
+
+    if (!res.ok) {
+      throw new Error(`Failed to update leave request ${leaveId}`);
     }
 
-    return JSON.parse(JSON.stringify(leave));
+    const json = await res.json();
+    const l = json.data;
+    return {
+      id: String(l?.id ?? leaveId),
+      staffId: String(l?.user_id ?? ''),
+      staffName: l?.user?.full_name || 'Staff Member',
+      staffRoles: ['ROLE_HEC_SCRUTINY'],
+      leaveType: l?.leave_type || 'Annual',
+      startDate: l?.start_date ? String(l.start_date).split('T')[0] : '',
+      endDate: l?.end_date ? String(l.end_date).split('T')[0] : '',
+      totalDays: 1,
+      reason: l?.reason || '',
+      status,
+      pendingTasks: { scrutinyTasks: 0, attestationTasks: 0, totalTasks: 0 },
+      delegatedTasksCount: 0,
+      appliedAt: l?.created_at || new Date().toISOString(),
+      reviewedAt: new Date().toISOString(),
+      managerRemarks,
+    };
   },
 
   /**
@@ -1008,12 +1234,12 @@ export const workflowEngine = {
    */
   async getActiveDelegations(): Promise<TaskDelegation[]> {
     try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/delegations`, {
+      const res = await sessionFetch(`${API_BASE_URL}/api/v1/delegations`, {
         headers: getAuthHeaders(),
       });
       if (res.ok) {
         const json = await res.json();
-        if (Array.isArray(json.data) && json.data.length > 0) {
+        if (Array.isArray(json.data)) {
           return json.data.map(
             (d: {
               id: string | number;
@@ -1051,135 +1277,69 @@ export const workflowEngine = {
           );
         }
       }
-    } catch {
-      // fallback
+    } catch (err) {
+      console.warn('Failed to load delegations from backend:', err);
     }
-    return JSON.parse(JSON.stringify(workingDelegations));
+    return [];
   },
 
   /**
    * Delegates tasks from an absent/leave officer to an eligible role-compatible colleague
    */
   async delegateTasks(input: DelegationInput): Promise<DelegationEventResult> {
-    const fromStaff = workingStaffMembers.find(
-      (s) => s.id === input.fromUserId
-    );
-    const toStaff = workingStaffMembers.find((s) => s.id === input.toUserId);
+    const res = await sessionFetch(`${API_BASE_URL}/api/v1/delegations`, {
+      method: 'POST',
+      headers: getAuthHeaders(),
+      body: JSON.stringify({
+        from_user_id: input.fromUserId,
+        to_user_id: input.toUserId,
+        role_scope: input.roleScope,
+        scope_type: input.scopeType,
+        start_date: input.startDate,
+        end_date: input.endDate,
+        remarks: input.remarks,
+        application_ids: input.applicationIds,
+        leave_id: input.leaveRequestId,
+      }),
+    });
 
-    if (fromStaff && toStaff) {
-      const isCompatible =
-        toStaff.roles.includes(input.roleScope) ||
-        toStaff.roles.includes('ROLE_DUAL_STAFF');
-      if (!isCompatible) {
-        throw new Error(
-          `Role Incompatibility: Delegatee "${toStaff.name}" does not possess role capability "${input.roleScope}".`
-        );
-      }
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(json.message || 'Failed to delegate tasks.');
     }
 
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/v1/delegations`, {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({
-          from_user_id: input.fromUserId,
-          to_user_id: input.toUserId,
-          role_scope: input.roleScope,
-          scope_type: input.scopeType,
-          start_date: input.startDate,
-          end_date: input.endDate,
-          remarks: input.remarks,
-          application_ids: input.applicationIds,
-          leave_id: input.leaveRequestId,
-        }),
-      });
-      if (res.ok) {
-        const json = await res.json();
-        const d = json.data?.delegation;
-        if (d) {
-          const mappedDelegation: TaskDelegation = {
-            id: String(d.id),
-            fromUserId: String(d.from_user_id),
-            fromUserName:
-              d.from_user?.full_name ||
-              fromStaff?.name ||
-              `Officer #${d.from_user_id}`,
-            toUserId: String(d.to_user_id),
-            toUserName:
-              d.to_user?.full_name ||
-              toStaff?.name ||
-              `Officer #${d.to_user_id}`,
-            roleScope: d.role_scope,
-            scopeType: d.scope_type,
-            applicationIds: d.reassigned_application_ids || [],
-            tasksCount: d.tasks_count || 0,
-            startDate: String(d.start_date).split('T')[0],
-            endDate: String(d.end_date).split('T')[0],
-            effectivePeriodText: `${String(d.start_date).split('T')[0]} – ${String(d.end_date).split('T')[0]}`,
-            status: d.status,
-            remarks: d.remarks || '',
-            delegatedAt: d.created_at || new Date().toISOString(),
-          };
-          workingDelegations.unshift(mappedDelegation);
-
-          return {
-            success: true,
-            delegation: mappedDelegation,
-            reassignedApplicationIds:
-              json.data?.reassigned_application_ids || [],
-            engineEventPayload: json.data?.engine_event_payload || {
-              action: 'TASK_DELEGATED',
-              bpmNamespace: 'pk.gov.hec.attestation.delegation',
-              delegationId: d.id,
-              from: mappedDelegation.fromUserName,
-              to: mappedDelegation.toUserName,
-              scope: input.roleScope,
-            },
-          };
-        }
-      }
-    } catch {
-      // fallback to local execution
-    }
-
-    if (!fromStaff) {
-      throw new Error(`Delegating officer ${input.fromUserId} not found`);
-    }
-    if (!toStaff) {
-      throw new Error(`Delegatee ${input.toUserId} not found`);
-    }
-
-    const delegationId = `DEL-2026-${Date.now().toString().slice(-4)}`;
-    const newDelegation: TaskDelegation = {
-      id: delegationId,
-      fromUserId: fromStaff.id,
-      fromUserName: fromStaff.name,
-      toUserId: toStaff.id,
-      toUserName: toStaff.name,
-      roleScope: input.roleScope,
-      scopeType: input.scopeType,
-      applicationIds: input.applicationIds || [],
-      tasksCount: input.applicationIds?.length || 5,
-      startDate: input.startDate,
-      endDate: input.endDate,
+    const d = json.data?.delegation;
+    const mappedDelegation: TaskDelegation = {
+      id: String(d?.id ?? Date.now()),
+      fromUserId: String(d?.from_user_id ?? input.fromUserId),
+      fromUserName: d?.from_user?.full_name || `Officer #${input.fromUserId}`,
+      toUserId: String(d?.to_user_id ?? input.toUserId),
+      toUserName: d?.to_user?.full_name || `Officer #${input.toUserId}`,
+      roleScope: d?.role_scope || input.roleScope,
+      scopeType: d?.scope_type || input.scopeType,
+      applicationIds:
+        d?.reassigned_application_ids || input.applicationIds || [],
+      tasksCount: d?.tasks_count || 0,
+      startDate: d?.start_date
+        ? String(d.start_date).split('T')[0]
+        : input.startDate,
+      endDate: d?.end_date ? String(d.end_date).split('T')[0] : input.endDate,
       effectivePeriodText: `${input.startDate} – ${input.endDate}`,
-      status: 'Active',
-      remarks: input.remarks,
-      delegatedAt: new Date().toISOString(),
-      leaveRequestId: input.leaveRequestId,
+      status: d?.status || 'Active',
+      remarks: d?.remarks || input.remarks || '',
+      delegatedAt: d?.created_at || new Date().toISOString(),
     };
-    workingDelegations.unshift(newDelegation);
 
     return {
       success: true,
-      delegation: newDelegation,
-      reassignedApplicationIds: input.applicationIds || [],
-      engineEventPayload: {
+      delegation: mappedDelegation,
+      reassignedApplicationIds: json.data?.reassigned_application_ids || [],
+      engineEventPayload: json.data?.engine_event_payload || {
         action: 'TASK_DELEGATED',
         bpmNamespace: 'pk.gov.hec.attestation.delegation',
-        delegationId,
-        from: fromStaff.name,
-        to: toStaff.name,
+        delegationId: mappedDelegation.id,
+        from: mappedDelegation.fromUserName,
+        to: mappedDelegation.toUserName,
         scope: input.roleScope,
       },
     };
@@ -1189,32 +1349,16 @@ export const workflowEngine = {
    * Revokes an active task delegation
    */
   async revokeDelegation(delegationId: string): Promise<boolean> {
-    try {
-      const res = await fetch(
-        `${API_BASE_URL}/api/v1/delegations/${delegationId}/revoke`,
-        {
-          method: 'POST',
-          headers: getAuthHeaders(),
-        }
-      );
-      if (res.ok) {
-        const index = workingDelegations.findIndex(
-          (d) => d.id === delegationId
-        );
-        if (index !== -1) {
-          workingDelegations[index].status = 'Revoked';
-        }
-        return true;
+    const res = await sessionFetch(
+      `${API_BASE_URL}/api/v1/delegations/${delegationId}/revoke`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
       }
-    } catch {
-      // fallback
+    );
+    if (!res.ok) {
+      throw new Error(`Failed to revoke delegation ${delegationId}`);
     }
-
-    const index = workingDelegations.findIndex((d) => d.id === delegationId);
-    if (index === -1) {
-      throw new Error(`Delegation ${delegationId} not found`);
-    }
-    workingDelegations[index].status = 'Revoked';
     return true;
   },
 
@@ -1229,7 +1373,7 @@ export const workflowEngine = {
     officers: Array<Record<string, unknown>>;
     universities_breakdown: UniversityWithControllers[];
   }> {
-    const res = await fetch(`${API_BASE_URL}/api/v1/workload/overview`, {
+    const res = await sessionFetch(`${API_BASE_URL}/api/v1/workload/overview`, {
       headers: getAuthHeaders(),
     });
     if (!res.ok) {
@@ -1249,11 +1393,14 @@ export const workflowEngine = {
     application_ids?: string[];
     limit?: number;
   }): Promise<CirculationExecutionResult> {
-    const res = await fetch(`${API_BASE_URL}/api/v1/workload/circulate`, {
-      method: 'POST',
-      headers: getAuthHeaders(),
-      body: JSON.stringify(params),
-    });
+    const res = await sessionFetch(
+      `${API_BASE_URL}/api/v1/workload/circulate`,
+      {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(params),
+      }
+    );
     const json = await res.json();
     if (!res.ok || !json.success) {
       throw new Error(json.message || 'Failed to circulate applications.');
@@ -1270,7 +1417,7 @@ export const workflowEngine = {
     department?: string,
     designation?: string
   ): Promise<{ success: boolean; message: string }> {
-    const res = await fetch(
+    const res = await sessionFetch(
       `${API_BASE_URL}/api/v1/users/${userId}/assign-university`,
       {
         method: 'POST',
@@ -1292,11 +1439,7 @@ export const workflowEngine = {
   },
 
   /**
-   * Resets local stores (used for testing and store initialization)
+   * No-op store reset retained for unit test lifecycle compatibility
    */
-  resetStore(): void {
-    workingStaffMembers = [];
-    workingLeaveRequests = [];
-    workingDelegations = [];
-  },
+  resetStore(): void {},
 };

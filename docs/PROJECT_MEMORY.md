@@ -106,3 +106,15 @@ None recorded.
 ## Maintenance
 
 Update this file whenever the current state changes. Historical reasoning belongs in `DECISIONS.md`, not here.
+
+## Current authentication update — 2026-12-02
+
+Keycloak-hosted sign-in with Authorization Code + PKCE is implemented; Laravel introspection authenticates API access. Earlier template statements about authentication/integrations being undecided are superseded for this area. Live user acceptance is pending. [HEC authentication change/test guide](../../docs/HEC_KEYCLOAK_AUTH_TEST_GUIDE.md) records configuration, tests, limitations and package scope.
+
+### CP-1A follow-up — 2026-12-02
+
+Backend assignment/eligibility and read-only dossier-open guards are locally implemented and tested. Live browser acceptance is pending; later workflow/distribution phases remain open. The canonical [phase ledger, tests and acceptance gates](../../hec-backend/docs/CP1A_VERIFICATION_AND_PHASES.md) records the current scope. The UI must handle denied unassigned reviews; opening a dossier must not send a review-start action.
+
+### Existing IAM role compatibility — 2026-12-02
+
+The confirmed existing Keycloak role spelling scruitiny maps to the scrutiny workspace. Unknown roles still fail routing. Backend accepts the confirmed attestation/scruitiny portal membership labels but still requires explicit action permissions and task assignment. CP-1B progress and remaining setup are recorded in ../../hec-backend/docs/CP1B_PROGRESS.md.

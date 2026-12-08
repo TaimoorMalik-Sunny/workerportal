@@ -549,7 +549,7 @@ export function TaskDelegationDrawer({
   initialLeaveRequest,
   onDelegationCompleted,
 }: TaskDelegationDrawerProps) {
-  // Synapark BPMN JSON event preview modal
+  // WIRE BPMN JSON event preview modal
   const [eventResult, setEventResult] =
     React.useState<DelegationEventResult | null>(null);
 
@@ -569,7 +569,7 @@ export function TaskDelegationDrawer({
                     Respective Task Delegation & Workload Handover
                   </DialogTitle>
                   <DialogDescription className="text-xs text-slate-500">
-                    Synapark CMMN Dynamic Task Reassignment under Keycloak RBAC
+                    WIRE CMMN Dynamic Task Reassignment under Keycloak RBAC
                   </DialogDescription>
                 </div>
               </div>
@@ -594,7 +594,7 @@ export function TaskDelegationDrawer({
         </DialogContent>
       </Dialog>
 
-      {/* Sub-Modal: Synapark BPMN/CMMN JSON Event Preview */}
+      {/* Sub-Modal: WIRE BPMN/CMMN JSON Event Preview */}
       <Dialog
         open={!!eventResult}
         onOpenChange={() => {
@@ -607,14 +607,14 @@ export function TaskDelegationDrawer({
             <div className="flex items-center justify-between">
               <DialogTitle className="flex items-center gap-2 text-sm font-bold text-teal-400">
                 <Code2 className="size-4" />
-                <span>Synapark CMMN Event: TASK_DELEGATED (200 OK)</span>
+                <span>WIRE CMMN Event: TASK_DELEGATED (200 OK)</span>
               </DialogTitle>
               <Badge className="bg-teal-500/20 font-mono text-[10px] text-teal-300">
                 REST Event Preview
               </Badge>
             </div>
             <DialogDescription className="text-xs text-slate-400">
-              Task delegation event emitted to Synapark CMMN runtime. Affected
+              Task delegation event emitted to WIRE CMMN runtime. Affected
               applications have been reassigned in real time with audit records.
             </DialogDescription>
           </DialogHeader>

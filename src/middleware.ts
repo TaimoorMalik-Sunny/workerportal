@@ -1,65 +1,34 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import { isPortalTokenValid } from '@/lib/portal-session';
 
-/**
- * Route protection middleware for HEC Worker Portal.
- * Ensures all operational workspaces and case management routes require an active worker session.
- * Rejects unauthenticated requests and redirects to /login.
- */
 export function middleware(request: NextRequest) {
-  const { pathname } = request.nextUrl;
-
-  // 1. Allow static assets, Next.js internal files, favicon, and auth APIs
-  if (
-    pathname.startsWith('/_next') ||
-    pathname.startsWith('/api/auth') ||
-    pathname === '/favicon.ico' ||
-    pathname.includes('.')
-  ) {
-    return NextResponse.next();
-  }
-
-  // 2. Check for worker authentication token
-  const authToken =
-    request.cookies.get('hec_worker_token')?.value ||
-    request.cookies.get('hec_auth_token')?.value;
-
-  const isAuthenticated = Boolean(authToken && authToken.trim() !== '');
-
-  // 3. If accessing /login while already authenticated, redirect to /dashboard/manager
+  const { pathname, search } = request.nextUrl;
+  const token = request.cookies.get('hec_worker_token')?.value;
+  const valid = isPortalTokenValid(token);
   if (pathname === '/login') {
-    if (isAuthenticated) {
-      const callbackUrl =
-        request.nextUrl.searchParams.get('callbackUrl') || '/dashboard/manager';
-      return NextResponse.redirect(new URL(callbackUrl, request.url));
+    // A failed API session must never be redirected back by a stale cookie.
+    const response = NextResponse.next();
+    if (request.nextUrl.searchParams.has('error') || !valid) {
+      response.cookies.delete('hec_worker_token');
     }
-    return NextResponse.next();
+    return response;
   }
+  const protectedPage = ['/', '/dashboard', '/applications'].some(
+    (prefix) =>
+      pathname === prefix ||
+      (prefix !== '/' && pathname.startsWith(prefix + '/'))
+  );
+  if (protectedPage && !valid) {
+    const login = new URL('/login', request.url);
+    login.searchParams.set('callbackUrl', pathname + search);
+    login.searchParams.set('error', 'Please sign in to continue.');
+    const response = NextResponse.redirect(login);
+    response.cookies.delete('hec_worker_token');
 
-  // 4. Protected routes: /dashboard, /applications, and the root '/'
-  const isProtectedRoute =
-    pathname === '/' ||
-    pathname.startsWith('/dashboard') ||
-    pathname.startsWith('/applications');
-
-  if (isProtectedRoute && !isAuthenticated) {
-    const loginUrl = new URL('/login', request.url);
-    if (pathname !== '/') {
-      loginUrl.searchParams.set('callbackUrl', pathname);
-    }
-    return NextResponse.redirect(loginUrl);
+    return response;
   }
-
   return NextResponse.next();
 }
-
 export const config = {
-  matcher: [
-    /*
-     * Match all request paths except:
-     * - _next/static (static files)
-     * - _next/image (image optimization files)
-     * - favicon.ico (favicon file)
-     */
-    '/((?!_next/static|_next/image|favicon.ico).*)',
-  ],
+  matcher: ['/((?!_next/static|_next/image|favicon.ico).*)'],
 };

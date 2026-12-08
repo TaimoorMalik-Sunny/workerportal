@@ -1,6 +1,6 @@
 /**
  * Types and schemas for the Higher Education Commission (HEC)
- * Scrutiny & Attestation Portal (Synapark BPMN / Keycloak RBAC simulation).
+ * Scrutiny & Attestation Portal (WIRE BPMN / Keycloak RBAC simulation).
  */
 
 export type RoleType =
@@ -129,6 +129,7 @@ export interface FieldRemark {
   severity: 'info' | 'discrepancy' | 'resolved';
   authorRole: RoleType;
   authorName: string;
+  authorUserId?: string;
   createdAt: string;
   stage: ApplicationWorkflowState;
 }
@@ -181,6 +182,15 @@ export interface HECApplication {
     cnicBackUrl: string;
     nikahOrDisabilityCertificateUrl?: string;
   };
+  uploadedDocuments?: Array<{
+    id: string;
+    documentType: string;
+    label: string;
+    originalName: string;
+    mimeType: string;
+    storageDisk?: string;
+    url: string;
+  }>;
   checklist: AttestedDocumentChecklist;
   remarks: FieldRemark[];
   auditTrail: AuditTrailEntry[];

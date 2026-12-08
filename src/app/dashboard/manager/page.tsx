@@ -65,7 +65,10 @@ function ManagerWorkspaceContent() {
   const [staffMembers, setStaffMembers] = React.useState<StaffMember[]>([]);
   const [leaveKpis, setLeaveKpis] =
     React.useState<LeaveAndDelegationKpis | null>(null);
-  const [isLoading, setIsLoading] = React.useState(true);
+  const [isMetricsLoading, setIsMetricsLoading] = React.useState(true);
+  const [isTableLoading, setIsTableLoading] = React.useState(true);
+  const [isOtherLoading, setIsOtherLoading] = React.useState(true);
+  const isLoading = isMetricsLoading || isTableLoading || isOtherLoading;
 
   // Delegation Drawer state
   const [isDelegationOpen, setIsDelegationOpen] = React.useState(false);
@@ -77,61 +80,74 @@ function ManagerWorkspaceContent() {
     setActiveRole('ROLE_HEC_MANAGER');
   }, [setActiveRole]);
 
-  const loadAllData = React.useCallback(async () => {
-    try {
-      const [kpis, apps, leaves, dels, staff, lKpis] = await Promise.all([
-        workflowEngine.getDashboardMetrics('ROLE_HEC_MANAGER'),
-        workflowEngine.getTasksByRole('ROLE_HEC_MANAGER'),
-        workflowEngine.getLeaveRequests(),
-        workflowEngine.getActiveDelegations(),
-        workflowEngine.getStaffMembers(),
-        workflowEngine.getLeaveAndDelegationKpis(),
-      ]);
-      setMetrics(kpis);
-      setApplications(apps);
-      setLeaveRequests(leaves);
-      setDelegations(dels);
-      setStaffMembers(staff);
-      setLeaveKpis(lKpis);
-    } catch (err) {
-      console.error('Failed to load manager workspace data:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const requestSeqRef = React.useRef(0);
 
-  React.useEffect(() => {
-    let isMounted = true;
+  const loadAllData = React.useCallback(() => {
+    const seq = ++requestSeqRef.current;
+    setIsMetricsLoading(true);
+    setIsTableLoading(true);
+    setIsOtherLoading(true);
+
+    workflowEngine
+      .getDashboardMetrics('ROLE_HEC_MANAGER')
+      .then((kpis) => {
+        if (requestSeqRef.current === seq) {
+          setMetrics(kpis);
+          setIsMetricsLoading(false);
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to load manager metrics:', err);
+        if (requestSeqRef.current === seq) {
+          setIsMetricsLoading(false);
+        }
+      });
+
+    workflowEngine
+      .getTasksByRole('ROLE_HEC_MANAGER')
+      .then((apps) => {
+        if (requestSeqRef.current === seq) {
+          setApplications(apps);
+          setIsTableLoading(false);
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to load manager applications:', err);
+        if (requestSeqRef.current === seq) {
+          setIsTableLoading(false);
+        }
+      });
+
     Promise.all([
-      workflowEngine.getDashboardMetrics('ROLE_HEC_MANAGER'),
-      workflowEngine.getTasksByRole('ROLE_HEC_MANAGER'),
       workflowEngine.getLeaveRequests(),
       workflowEngine.getActiveDelegations(),
       workflowEngine.getStaffMembers(),
       workflowEngine.getLeaveAndDelegationKpis(),
     ])
-      .then(([kpis, apps, leaves, dels, staff, lKpis]) => {
-        if (isMounted) {
-          setMetrics(kpis);
-          setApplications(apps);
+      .then(([leaves, dels, staff, lKpis]) => {
+        if (requestSeqRef.current === seq) {
           setLeaveRequests(leaves);
           setDelegations(dels);
           setStaffMembers(staff);
           setLeaveKpis(lKpis);
-          setIsLoading(false);
+          setIsOtherLoading(false);
         }
       })
       .catch((err) => {
         console.error('Failed to load manager workspace data:', err);
-        if (isMounted) {
-          setIsLoading(false);
+        if (requestSeqRef.current === seq) {
+          setIsOtherLoading(false);
         }
       });
-
-    return () => {
-      isMounted = false;
-    };
   }, []);
+
+  React.useEffect(() => {
+    const seqRef = requestSeqRef;
+    loadAllData();
+    return () => {
+      seqRef.current++;
+    };
+  }, [loadAllData]);
 
   const handleSwitchTab = (
     tab: 'overview' | 'leave-delegation' | 'circulation'
@@ -230,7 +246,7 @@ function ManagerWorkspaceContent() {
                       : 'bg-amber-100 text-amber-900'
                   }`}
                 >
-                  {leaveKpis?.pendingLeaveRequests ?? 3}
+                  {leaveKpis?.pendingLeaveRequests ?? 0}
                 </Badge>
               </button>
 
@@ -269,7 +285,7 @@ function ManagerWorkspaceContent() {
             <div className="space-y-6">
               {/* Quick Action Cards Linking to Leave & Delegation */}
               <ManagerOverviewCards
-                pendingLeaveCount={leaveKpis?.pendingLeaveRequests ?? 3}
+                pendingLeaveCount={leaveKpis?.pendingLeaveRequests ?? 0}
                 activeDelegationCount={
                   delegations.filter((d) => d.status === 'Active').length
                 }
@@ -284,19 +300,23 @@ function ManagerWorkspaceContent() {
               />
 
               {/* Top 6 KPI Strip */}
-              {metrics && <KpiStrip metrics={metrics} />}
+              <KpiStrip metrics={metrics} isLoading={isMetricsLoading} />
 
               {/* Middle Analytics Grid (Bar Chart & Volume Donut) */}
-              {metrics && (
-                <div className="grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-3">
-                  <div className="lg:col-span-2">
-                    <AssessmentChart metrics={metrics} />
-                  </div>
-                  <div className="lg:col-span-1">
-                    <VolumeDonutChart metrics={metrics} />
-                  </div>
+              <div className="grid grid-cols-1 gap-5 sm:gap-6 lg:grid-cols-3">
+                <div className="lg:col-span-2">
+                  <AssessmentChart
+                    metrics={metrics}
+                    isLoading={isMetricsLoading}
+                  />
                 </div>
-              )}
+                <div className="lg:col-span-1">
+                  <VolumeDonutChart
+                    metrics={metrics}
+                    isLoading={isMetricsLoading}
+                  />
+                </div>
+              </div>
 
               {/* Recent Applications Queue */}
               <div className="space-y-3">
@@ -314,7 +334,7 @@ function ManagerWorkspaceContent() {
                 <ApplicationsTable
                   applications={applications}
                   onRefresh={loadAllData}
-                  isLoading={isLoading}
+                  isLoading={isTableLoading}
                 />
               </div>
             </div>
@@ -377,7 +397,7 @@ function ManagerWorkspaceContent() {
                   </div>
 
                   <p className="font-mono text-[11px] text-slate-500">
-                    Synapark CMMN Task Delegation Active
+                    WIRE CMMN Task Delegation Active
                   </p>
                 </div>
 

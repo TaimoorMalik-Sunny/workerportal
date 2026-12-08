@@ -159,7 +159,7 @@ export function RoleGateway() {
                   </Badge>
                 </div>
                 <p className="text-xs font-medium text-slate-300 sm:text-sm">
-                  Digital Degree Verification & Attestation Ecosystem • Synapark
+                  Digital Degree Verification & Attestation Ecosystem • WIRE
                   BPMN/CMMN Human-Task Gateway
                 </p>
               </div>
@@ -181,7 +181,7 @@ export function RoleGateway() {
             <div className="flex items-center gap-4">
               <span className="flex items-center gap-1.5">
                 <Activity className="size-3 text-[#13c2b6]" />
-                <span>Synapark BPMN: Online</span>
+                <span>WIRE BPMN: Online</span>
               </span>
               <span className="hidden text-slate-500 sm:inline">•</span>
               <span className="hidden items-center gap-1.5 sm:flex">
@@ -329,10 +329,9 @@ export function RoleGateway() {
                   Multi-Stage Decoupled Workflow Simulation
                 </h4>
                 <p className="mt-0.5 text-xs text-[#666666]">
-                  Every state mutation triggers a simulated Synapark BPMN
-                  payload (`processInstanceId`, `taskId`, and `auditTrail`)
-                  allowing zero-refactor transition to live backend
-                  microservices.
+                  Every state mutation triggers a simulated WIRE BPMN payload
+                  (`processInstanceId`, `taskId`, and `auditTrail`) allowing
+                  zero-refactor transition to live backend microservices.
                 </p>
               </div>
             </div>
@@ -372,7 +371,7 @@ export function RoleGateway() {
             <span>• Sector H-9, Islamabad, Pakistan</span>
           </div>
           <div className="flex items-center gap-4 font-mono text-[11px] text-[#666666]">
-            <span>Synapark Facade: READY</span>
+            <span>WIRE Facade: READY</span>
             <span>•</span>
             <span>NADRA API: MOCK ACTIVE</span>
             <span>•</span>

@@ -1,245 +1,305 @@
-/**
- * Keycloak OpenID Connect & PKCE Security Helper for HEC-Worker-Portal
- */
-
+/** Authorization Code + PKCE. Tokens are never accepted from redirect URL fragments. */
 export interface KeycloakTokenResponse {
   access_token: string;
   expires_in: number;
-  refresh_expires_in?: number;
   refresh_token?: string;
-  token_type: string;
   id_token?: string;
-  scope?: string;
-  session_state?: string;
+  token_type: string;
   error?: string;
   error_description?: string;
 }
+interface LoginTransaction {
+  state: string;
+  verifier: string;
+  redirectUri: string;
+  returnUrl: string;
+  createdAt: number;
+}
+const transactionKey = 'hec-worker-portal:oidc';
+const exchanges = new Map<string, Promise<TokenExchange>>();
+type TokenExchange = {
+  success: boolean;
+  tokens?: KeycloakTokenResponse;
+  error?: string;
+  returnUrl?: string;
+};
 
 export function getKeycloakIssuerUrl(): string {
-  const baseUrl =
+  const base =
     process.env.NEXT_PUBLIC_KEYCLOAK_URL || 'http://10.179.1.101:8081';
-  const realm =
-    process.env.NEXT_PUBLIC_KEYCLOAK_REALM || 'hec-admin';
-  return `${baseUrl.replace(/\/+$/, '')}/realms/${realm}`;
+  const realm = process.env.NEXT_PUBLIC_KEYCLOAK_REALM || 'hec-admin';
+  return base.replace(/\/+$/, '') + '/realms/' + realm;
 }
-
+function clientId(): string {
+  return process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID || 'hec-worker-portal';
+}
+function redirectUri(): string {
+  return (
+    process.env.NEXT_PUBLIC_KEYCLOAK_REDIRECT_URI ||
+    (typeof window === 'undefined'
+      ? 'http://localhost:3002/auth/callback'
+      : window.location.origin + '/auth/callback')
+  );
+}
+export function safeReturnUrl(value = '/dashboard'): string {
+  if (!value.startsWith('/') || value.startsWith('//') || value.includes('\\'))
+    return '/dashboard';
+  const url = new URL(value, 'https://portal.invalid');
+  return url.origin === 'https://portal.invalid' &&
+    !/^\/(login|auth)(\/|$)/.test(url.pathname)
+    ? url.pathname + url.search
+    : '/dashboard';
+}
 export function generateRandomString(length = 64): string {
-  const charset =
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~';
-  if (
-    typeof window !== 'undefined' &&
-    window.crypto &&
-    window.crypto.getRandomValues
-  ) {
-    const values = new Uint8Array(length);
-    window.crypto.getRandomValues(values);
-    let result = '';
-    for (let i = 0; i < length; i++) {
-      result += charset[values[i] % charset.length];
-    }
-    return result;
-  }
-  let result = '';
-  for (let i = 0; i < length; i++) {
-    result += charset.charAt(Math.floor(Math.random() * charset.length));
-  }
-  return result;
+  if (!globalThis.crypto?.getRandomValues)
+    throw new Error(
+      'Secure browser crypto is required. Use HTTPS or localhost.'
+    );
+  const bytes = crypto.getRandomValues(new Uint8Array(Math.ceil(length / 2)));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, length);
 }
-
 export async function generateCodeChallenge(verifier: string): Promise<string> {
-  if (typeof window !== 'undefined' && window.crypto && window.crypto.subtle) {
-    const encoder = new TextEncoder();
-    const data = encoder.encode(verifier);
-    const hash = await window.crypto.subtle.digest('SHA-256', data);
-    const bytes = new Uint8Array(hash);
-    let binary = '';
-    for (let i = 0; i < bytes.byteLength; i++) {
-      binary += String.fromCharCode(bytes[i]);
-    }
-    return btoa(binary)
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=+$/, '');
-  }
-  return verifier;
+  if (!globalThis.crypto?.subtle)
+    throw new Error('PKCE requires HTTPS or localhost.');
+  const hash = await crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(verifier)
+  );
+  return btoa(String.fromCharCode(...new Uint8Array(hash)))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
 }
-
 export function getKeycloakLoginUrl(options: {
   codeChallenge?: string;
   state?: string;
   loginHint?: string;
+  action?: 'register';
 }): string {
-  const issuerUrl = getKeycloakIssuerUrl();
-  const clientId =
-    process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID || 'hec-worker-portal';
-  const redirectUri =
-    process.env.NEXT_PUBLIC_KEYCLOAK_REDIRECT_URI ||
-    (typeof window !== 'undefined'
-      ? `${window.location.origin}/auth/callback`
-      : 'http://localhost:3002/auth/callback');
-
   const params = new URLSearchParams({
-    client_id: clientId,
+    client_id: clientId(),
     response_type: 'code',
-    scope: 'openid profile email',
-    redirect_uri: redirectUri,
+    response_mode: 'query',
+    scope: 'openid profile email roles',
+    redirect_uri: redirectUri(),
   });
-
   if (options.codeChallenge) {
     params.set('code_challenge', options.codeChallenge);
     params.set('code_challenge_method', 'S256');
   }
-
-  if (options.state) {
-    params.set('state', options.state);
-  }
-
-  if (options.loginHint) {
-    params.set('login_hint', options.loginHint);
-  }
-
-  return `${issuerUrl}/protocol/openid-connect/auth?${params.toString()}`;
+  if (options.state) params.set('state', options.state);
+  if (options.loginHint) params.set('login_hint', options.loginHint);
+  return (
+    getKeycloakIssuerUrl() +
+    '/protocol/openid-connect/' +
+    (options.action === 'register' ? 'registrations' : 'auth') +
+    '?' +
+    params
+  );
 }
-
 export function getPKCECodeVerifier(): string | undefined {
   if (typeof window === 'undefined') return undefined;
-
   try {
-    const sVal =
-      sessionStorage.getItem('kc_code_verifier') ||
-      sessionStorage.getItem('kc_worker_verifier');
-    if (sVal) return sVal;
+    return (
+      JSON.parse(
+        sessionStorage.getItem(transactionKey) || 'null'
+      ) as LoginTransaction | null
+    )?.verifier;
   } catch {
-    // ignore
+    return undefined;
   }
-
-  try {
-    const lVal =
-      localStorage.getItem('kc_code_verifier') ||
-      localStorage.getItem('kc_worker_verifier');
-    if (lVal) return lVal;
-  } catch {
-    // ignore
-  }
-
-  if (typeof document !== 'undefined') {
-    const match = document.cookie.match(
-      /(?:^|;\s*)(?:kc_code_verifier|kc_worker_verifier)=([^;]*)/
-    );
-    if (match) return decodeURIComponent(match[1]);
-  }
-
-  return undefined;
 }
-
 export async function initiateKeycloakLogin(options?: {
   callbackUrl?: string;
   loginHint?: string;
+  action?: 'register';
 }): Promise<void> {
   if (typeof window === 'undefined') return;
-
-  const callbackUrl = options?.callbackUrl || '/dashboard';
-  const verifier = generateRandomString(64);
+  const verifier = generateRandomString();
   const challenge = await generateCodeChallenge(verifier);
-
-  // Store code_verifier in cookies, sessionStorage, and localStorage
-  document.cookie = `kc_code_verifier=${encodeURIComponent(verifier)}; path=/; max-age=600; SameSite=Lax`;
-  document.cookie = `kc_worker_verifier=${encodeURIComponent(verifier)}; path=/; max-age=600; SameSite=Lax`;
-
-  try {
-    sessionStorage.setItem('kc_code_verifier', verifier);
-    sessionStorage.setItem('kc_worker_verifier', verifier);
-    sessionStorage.setItem('kc_return_url', callbackUrl);
-    sessionStorage.setItem('kc_worker_return_url', callbackUrl);
-  } catch {
-    // ignore
-  }
-
-  try {
-    localStorage.setItem('kc_code_verifier', verifier);
-    localStorage.setItem('kc_worker_verifier', verifier);
-    localStorage.setItem('kc_return_url', callbackUrl);
-    localStorage.setItem('kc_worker_return_url', callbackUrl);
-  } catch {
-    // ignore
-  }
-
-  const loginUrl = getKeycloakLoginUrl({
-    codeChallenge: challenge,
-    state: encodeURIComponent(callbackUrl),
-    loginHint: options?.loginHint,
-  });
-
-  window.location.href = loginUrl;
+  const state = generateRandomString();
+  const transaction: LoginTransaction = {
+    verifier,
+    state,
+    redirectUri: redirectUri(),
+    returnUrl: safeReturnUrl(options?.callbackUrl),
+    createdAt: Date.now(),
+  };
+  sessionStorage.setItem(transactionKey, JSON.stringify(transaction));
+  window.location.assign(
+    getKeycloakLoginUrl({
+      codeChallenge: challenge,
+      state,
+      loginHint: options?.loginHint,
+      action: options?.action,
+    })
+  );
 }
-
 export async function exchangeKeycloakCodeForToken(options: {
   code: string;
+  state?: string | null;
   codeVerifier?: string;
-}): Promise<{
-  success: boolean;
-  tokens?: KeycloakTokenResponse;
-  error?: string;
-}> {
-  const issuerUrl = getKeycloakIssuerUrl();
-  const clientId =
-    process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID || 'hec-worker-portal';
-  const redirectUri =
-    process.env.NEXT_PUBLIC_KEYCLOAK_REDIRECT_URI ||
-    (typeof window !== 'undefined'
-      ? `${window.location.origin}/auth/callback`
-      : 'http://localhost:3002/auth/callback');
-
-  const resolvedVerifier =
-    options.codeVerifier || getPKCECodeVerifier() || '';
-
-  if (!resolvedVerifier) {
-    return {
-      success: false,
-      error:
-        'PKCE code verifier is missing. Please initiate login again from the login page.',
-    };
-  }
-
-  const bodyParams = new URLSearchParams({
-    grant_type: 'authorization_code',
-    client_id: clientId,
-    code: options.code,
-    redirect_uri: redirectUri,
-    code_verifier: resolvedVerifier,
-  });
-
-  try {
-    const res = await fetch(`${issuerUrl}/protocol/openid-connect/token`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: bodyParams.toString(),
-    });
-
-    const data = (await res.json()) as KeycloakTokenResponse;
-
-    if (!res.ok || data.error) {
+}): Promise<TokenExchange> {
+  const key = options.code + ':' + options.state;
+  if (exchanges.has(key)) return exchanges.get(key)!;
+  const exchange = async (): Promise<TokenExchange> => {
+    try {
+      const transaction = JSON.parse(
+        sessionStorage.getItem(transactionKey) || 'null'
+      ) as LoginTransaction | null;
+      if (
+        !transaction ||
+        !options.state ||
+        options.state !== transaction.state ||
+        Date.now() - transaction.createdAt > 600000 ||
+        !transaction.verifier ||
+        typeof transaction.createdAt !== 'number' ||
+        !Number.isFinite(transaction.createdAt) ||
+        transaction.createdAt > Date.now()
+      ) {
+        throw new Error(
+          'Login state is missing, expired or does not match. Start sign-in again.'
+        );
+      }
+      sessionStorage.removeItem(transactionKey);
+      window.history.replaceState(null, '', window.location.pathname);
+      const response = await fetch(
+        getKeycloakIssuerUrl() + '/protocol/openid-connect/token',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({
+            grant_type: 'authorization_code',
+            client_id: clientId(),
+            code: options.code,
+            code_verifier: transaction.verifier,
+            redirect_uri: transaction.redirectUri,
+          }),
+        }
+      );
+      const tokens = (await response.json()) as KeycloakTokenResponse;
+      if (
+        !response.ok ||
+        !tokens.access_token ||
+        tokens.token_type?.toLowerCase() !== 'bearer'
+      )
+        throw new Error(
+          tokens.error_description || 'Keycloak token exchange failed.'
+        );
+      return {
+        success: true,
+        tokens,
+        returnUrl: safeReturnUrl(transaction.returnUrl),
+      };
+    } catch (error: unknown) {
       return {
         success: false,
         error:
-          data.error_description ||
-          data.error ||
-          'Failed to exchange authorization code for tokens.',
+          error instanceof Error ? error.message : 'Authentication failed.',
       };
     }
+  };
+  const pending = exchange();
+  exchanges.set(key, pending);
+  return pending;
+}
 
-    return {
-      success: true,
-      tokens: data,
-    };
-  } catch (err: unknown) {
-    const message =
-      err instanceof Error ? err.message : 'Network error contacting Keycloak';
+export interface KeycloakJwtPayload {
+  exp?: number;
+  iat?: number;
+  sub?: string;
+  preferred_username?: string;
+  email?: string;
+  name?: string;
+  realm_access?: { roles?: string[] };
+  resource_access?: Record<string, { roles?: string[] }>;
+}
+
+export function parseJwtPayload(token: string): KeycloakJwtPayload | null {
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(
+      base64.length + ((4 - (base64.length % 4)) % 4),
+      '='
+    );
+    const jsonPayload =
+      typeof atob === 'function'
+        ? atob(padded)
+        : Buffer.from(padded, 'base64').toString('utf8');
+    return JSON.parse(jsonPayload) as KeycloakJwtPayload;
+  } catch {
+    return null;
+  }
+}
+
+export function isJwtExpired(token: string, skewSeconds = 30): boolean {
+  const payload = parseJwtPayload(token);
+  if (
+    !payload ||
+    typeof payload.exp !== 'number' ||
+    !Number.isFinite(payload.exp)
+  ) {
+    return true;
+  }
+  return payload.exp <= Math.floor(Date.now() / 1000) + skewSeconds;
+}
+
+export async function refreshKeycloakToken(
+  refreshToken: string
+): Promise<TokenExchange> {
+  try {
+    const response = await fetch(
+      getKeycloakIssuerUrl() + '/protocol/openid-connect/token',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          client_id: clientId(),
+          refresh_token: refreshToken,
+        }),
+      }
+    );
+    const tokens = (await response.json()) as KeycloakTokenResponse;
+    if (
+      !response.ok ||
+      !tokens.access_token ||
+      tokens.token_type?.toLowerCase() !== 'bearer'
+    ) {
+      return {
+        success: false,
+        error: tokens.error_description || 'Keycloak token refresh failed.',
+      };
+    }
+    return { success: true, tokens };
+  } catch (error: unknown) {
     return {
       success: false,
-      error: `Could not exchange token with Keycloak (${issuerUrl}): ${message}`,
+      error: error instanceof Error ? error.message : 'Token refresh failed.',
     };
   }
+}
+
+export function getKeycloakLogoutUrl(options?: {
+  idTokenHint?: string;
+  postLogoutRedirectUri?: string;
+}): string {
+  const params = new URLSearchParams({
+    client_id: clientId(),
+  });
+  if (options?.postLogoutRedirectUri) {
+    params.set('post_logout_redirect_uri', options.postLogoutRedirectUri);
+  }
+  if (options?.idTokenHint) {
+    params.set('id_token_hint', options.idTokenHint);
+  }
+  return (
+    getKeycloakIssuerUrl() +
+    '/protocol/openid-connect/logout?' +
+    params.toString()
+  );
 }

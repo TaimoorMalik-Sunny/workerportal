@@ -1,4 +1,5 @@
 'use client';
+import { sessionFetch } from '@/lib/portal-session';
 
 import * as React from 'react';
 import {
@@ -17,8 +18,10 @@ import {
   FileText,
   Download,
   Lock,
+  Edit3,
+  Trash2,
 } from 'lucide-react';
-import { AcademicRecord, HECApplication } from '@/types/workflow';
+import { AcademicRecord, HECApplication, RoleType } from '@/types/workflow';
 import { DocumentCategoryTab } from './CategoryTabBar';
 import { DocumentMagnifier } from './DocumentMagnifier';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -32,8 +35,11 @@ interface DocumentInspectionViewProps {
   onSaveRemark: (
     fieldTitle: string,
     claimedVal: string,
-    comment: string
+    comment: string,
+    remarkId?: string
   ) => Promise<void>;
+  onDeleteRemark?: (remarkId: string) => Promise<void>;
+  effectiveRole?: RoleType;
   isReadOnly?: boolean;
 }
 
@@ -66,52 +72,142 @@ function DocumentFileViewer({
   minHeight?: string;
   frameHeight?: string;
 }) {
+  const [resolvedUrl, setResolvedUrl] = React.useState<string | undefined>(
+    url && !url.includes('/api/v1/staff/documents/') ? url : undefined
+  );
+  const [detectedPdf, setDetectedPdf] = React.useState<boolean>(isPdfUrl(url));
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    setLoadError(null);
+    if (!url) {
+      setResolvedUrl(undefined);
+      setDetectedPdf(false);
+      return;
+    }
+
+    if (!url.includes('/api/v1/staff/documents/')) {
+      setResolvedUrl(url);
+      setDetectedPdf(isPdfUrl(url));
+      return;
+    }
+
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    const token =
+      typeof window !== 'undefined'
+        ? localStorage.getItem('hec_worker_token')
+        : null;
+
+    sessionFetch(url, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(
+            res.status === 410
+              ? 'Legacy MinIO document is unavailable. Please request a new upload to Ceph.'
+              : res.status === 403
+                ? 'You do not have permission to view this document.'
+                : `HTTP ${res.status}`
+          );
+        }
+        const blob = await res.blob();
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(blob);
+        setResolvedUrl(objectUrl);
+        setDetectedPdf(
+          blob.type === 'application/pdf' || url.toLowerCase().includes('.pdf')
+        );
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setLoadError(
+            err instanceof Error ? err.message : 'Unable to load document'
+          );
+          setResolvedUrl(undefined);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [url]);
+
   if (!url) {
     return (
       <div
-        className={`flex flex-col items-center justify-center p-8 text-center text-slate-400 w-full ${minHeight}`}
+        className={`flex w-full flex-col items-center justify-center p-8 text-center text-slate-400 ${minHeight}`}
       >
-        <FileText className="size-10 text-slate-300 mb-2" />
+        <FileText className="mb-2 size-10 text-slate-300" />
         <p className="text-xs font-semibold text-slate-600">{emptyMessage}</p>
-        <p className="text-[11px] text-slate-400 mt-1">
+        <p className="mt-1 text-[11px] text-slate-400">
           No scanned document attached for this field.
         </p>
       </div>
     );
   }
 
-  if (isPdfUrl(url)) {
+  if (loadError) {
     return (
       <div
-        className={`flex flex-col items-center justify-center w-full ${minHeight} p-3 bg-slate-50 rounded-xl border border-slate-200`}
+        className={`flex w-full flex-col items-center justify-center p-8 text-center text-red-500 ${minHeight}`}
       >
-        <div className="w-full flex items-center justify-between pb-2 px-1 text-xs text-slate-600 border-b border-slate-200 mb-2">
+        <FileText className="mb-2 size-10 text-red-300" />
+        <p className="text-xs font-semibold">Failed to load document preview</p>
+        <p className="mt-1 text-[11px] text-red-400">{loadError}</p>
+      </div>
+    );
+  }
+
+  if (!resolvedUrl) {
+    return (
+      <div
+        className={`flex w-full flex-col items-center justify-center p-8 text-center text-slate-400 ${minHeight}`}
+      >
+        <FileText className="mb-2 size-8 animate-pulse text-[#13c2b6]" />
+        <p className="text-xs font-medium text-slate-500">
+          Loading document from Ceph...
+        </p>
+      </div>
+    );
+  }
+
+  if (detectedPdf) {
+    return (
+      <div
+        className={`flex w-full flex-col items-center justify-center ${minHeight} rounded-xl border border-slate-200 bg-slate-50 p-3`}
+      >
+        <div className="mb-2 flex w-full items-center justify-between border-b border-slate-200 px-1 pb-2 text-xs text-slate-600">
           <div className="flex items-center gap-1.5 font-semibold text-slate-800">
             <FileText className="size-4 text-[#13c2b6]" />
-            <span className="truncate max-w-[220px]">{title}</span>
+            <span className="max-w-[220px] truncate">{title}</span>
             <Badge
               variant="outline"
-              className="text-[9px] bg-white text-slate-600 font-mono"
+              className="bg-white font-mono text-[9px] text-slate-600"
             >
               PDF
             </Badge>
           </div>
           <div className="flex items-center gap-2">
             <a
-              href={url}
+              href={resolvedUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded bg-[#13c2b6]/10 px-2 py-1 text-[11px] font-semibold text-[#009588] hover:bg-[#13c2b6]/20 transition-colors"
+              className="inline-flex items-center gap-1 rounded bg-[#13c2b6]/10 px-2 py-1 text-[11px] font-semibold text-[#009588] transition-colors hover:bg-[#13c2b6]/20"
             >
               <ExternalLink className="size-3" />
               <span>Open in New Tab</span>
             </a>
             <a
-              href={url}
+              href={resolvedUrl}
               download
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 transition-colors"
+              className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 transition-colors hover:bg-slate-100"
             >
               <Download className="size-3" />
               <span>Download</span>
@@ -119,8 +215,8 @@ function DocumentFileViewer({
           </div>
         </div>
         <iframe
-          src={url}
-          className={`w-full ${frameHeight} rounded-lg border border-slate-300 shadow-inner bg-white`}
+          src={resolvedUrl}
+          className={`w-full ${frameHeight} rounded-lg border border-slate-300 bg-white shadow-inner`}
           title={title}
         />
       </div>
@@ -128,14 +224,14 @@ function DocumentFileViewer({
   }
 
   return (
-    <div className="relative flex flex-col items-center justify-center w-full">
-      <div className="w-full flex items-center justify-between pb-2 px-2 text-xs text-slate-600 mb-1">
-        <span className="text-[11px] text-slate-500 font-medium truncate max-w-[240px]">
+    <div className="relative flex w-full flex-col items-center justify-center">
+      <div className="mb-1 flex w-full items-center justify-between px-2 pb-2 text-xs text-slate-600">
+        <span className="max-w-[240px] truncate text-[11px] font-medium text-slate-500">
           {title}
         </span>
         <div className="flex items-center gap-2">
           <a
-            href={url}
+            href={resolvedUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#13c2b6] hover:underline"
@@ -144,7 +240,7 @@ function DocumentFileViewer({
             <span>Full Image</span>
           </a>
           <a
-            href={url}
+            href={resolvedUrl}
             download
             target="_blank"
             rel="noopener noreferrer"
@@ -168,19 +264,19 @@ function DocumentFileViewer({
             transform: `scale(${zoom / 100}) rotate(${rotate}deg)`,
             transition: 'transform 0.2s ease-out',
           }}
-          className="relative flex items-center justify-center max-w-full cursor-grab select-none active:cursor-grabbing overflow-hidden rounded-xl border border-slate-300 bg-white p-2 shadow-sm"
+          className="relative flex max-w-full cursor-grab items-center justify-center overflow-hidden rounded-xl border border-slate-300 bg-white p-2 shadow-sm select-none active:cursor-grabbing"
         >
           <img
-            src={url}
+            src={resolvedUrl}
             alt={title}
-            className="max-h-[440px] w-auto max-w-full object-contain rounded-lg shadow-2xs"
+            className="max-h-[440px] w-auto max-w-full rounded-lg object-contain shadow-2xs"
             onError={(e) => {
               const target = e.currentTarget;
               target.style.display = 'none';
               if (target.parentElement) {
                 const fallback = document.createElement('div');
                 fallback.className = 'p-6 text-center text-xs text-slate-500';
-                fallback.innerHTML = `<p class="font-semibold text-slate-700">Preview not directly supported</p><a href="${url}" target="_blank" rel="noopener noreferrer" class="mt-2 inline-flex items-center gap-1 text-[#13c2b6] underline font-medium">Open Document in Browser</a>`;
+                fallback.innerHTML = `<p class="font-semibold text-slate-700">Preview not directly supported</p><a href="${resolvedUrl}" target="_blank" rel="noopener noreferrer" class="mt-2 inline-flex items-center gap-1 text-[#13c2b6] underline font-medium">Open Document in Browser</a>`;
                 target.parentElement.appendChild(fallback);
               }
             }}
@@ -195,6 +291,8 @@ export function DocumentInspectionView({
   application,
   activeTab,
   onSaveRemark,
+  onDeleteRemark,
+  effectiveRole,
   isReadOnly = false,
 }: DocumentInspectionViewProps) {
   // Personal Documents Sub-Tab (CNIC vs Other: Nikah/Disability)
@@ -216,16 +314,34 @@ export function DocumentInspectionView({
   const [academicDocSubTab, setAcademicDocSubTab] = React.useState<
     'marksheet' | 'degree' | 'provisional'
   >('marksheet');
+  const uploadedDocs = application.uploadedDocuments || [];
+  const [selectedUploadedDocId, setSelectedUploadedDocId] =
+    React.useState<string>(uploadedDocs[0]?.id || '');
+
+  React.useEffect(() => {
+    if (
+      uploadedDocs.length > 0 &&
+      !uploadedDocs.some((d) => d.id === selectedUploadedDocId)
+    ) {
+      setSelectedUploadedDocId(uploadedDocs[0].id);
+    }
+  }, [uploadedDocs, selectedUploadedDocId]);
+
+  const activeUploadedDoc =
+    uploadedDocs.find((d) => d.id === selectedUploadedDocId) || uploadedDocs[0];
   const [academicZoom, setAcademicZoom] = React.useState(100);
   const [academicRotate, setAcademicRotate] = React.useState(0);
   const [isFullScreen, setIsFullScreen] = React.useState(false);
   const [isMagnifierActive, setIsMagnifierActive] = React.useState(false);
   const [loupeZoomLevel, setLoupeZoomLevel] = React.useState(2.5);
 
-  // Inline remark adding state
+  // Inline remark adding & editing state
   const [activeRemarkField, setActiveRemarkField] = React.useState<
     string | null
   >(null);
+  const [editingRemarkId, setEditingRemarkId] = React.useState<string | null>(
+    null
+  );
   const [remarkText, setRemarkText] = React.useState('');
   const [isSubmittingRemark, setIsSubmittingRemark] = React.useState(false);
 
@@ -256,12 +372,31 @@ export function DocumentInspectionView({
     if (!remarkText.trim()) return;
     setIsSubmittingRemark(true);
     try {
-      await onSaveRemark(fieldTitle, claimedVal, remarkText.trim());
+      await onSaveRemark(
+        fieldTitle,
+        claimedVal,
+        remarkText.trim(),
+        editingRemarkId || undefined
+      );
       setActiveRemarkField(null);
+      setEditingRemarkId(null);
       setRemarkText('');
     } finally {
       setIsSubmittingRemark(false);
     }
+  };
+
+  const canModifyFieldRemark = (rem: {
+    authorRole?: RoleType;
+    stage?: string;
+  }): boolean => {
+    if (isReadOnly) return false;
+    if (rem.stage && rem.stage !== application.currentState) return false;
+    if (!effectiveRole || effectiveRole === 'ROLE_HEC_MANAGER') return true;
+    return (
+      rem.authorRole === effectiveRole ||
+      (!rem.authorRole && effectiveRole === 'ROLE_HEC_SCRUTINY')
+    );
   };
 
   /* =========================================================================
@@ -628,7 +763,9 @@ export function DocumentInspectionView({
 
             <CardContent className="relative flex min-h-[440px] items-center justify-center overflow-hidden bg-slate-900/5 p-6">
               <DocumentFileViewer
-                url={application.personalDocuments.nikahOrDisabilityCertificateUrl}
+                url={
+                  application.personalDocuments.nikahOrDisabilityCertificateUrl
+                }
                 title="Supporting Certificate • Nikah Nama / Nadra Verification / Disability"
                 zoom={otherCertZoom}
                 rotate={otherCertRotate}
@@ -655,6 +792,34 @@ export function DocumentInspectionView({
         <p className="text-sm font-semibold text-slate-700">
           No academic qualification record attached for this category.
         </p>
+        {uploadedDocs.length > 0 && (
+          <div className="mt-4 space-y-3 text-left">
+            <div className="flex flex-wrap gap-2">
+              {uploadedDocs.map((doc) => (
+                <Button
+                  key={doc.id}
+                  size="sm"
+                  variant={
+                    doc.id === activeUploadedDoc?.id ? 'default' : 'outline'
+                  }
+                  onClick={() => setSelectedUploadedDocId(doc.id)}
+                >
+                  {doc.label}
+                  {doc.storageDisk === 'minio' ? ' — Legacy MinIO' : ''}
+                </Button>
+              ))}
+            </div>
+            <DocumentFileViewer
+              url={activeUploadedDoc?.url}
+              title={activeUploadedDoc?.label || 'Uploaded document'}
+              zoom={academicZoom}
+              rotate={academicRotate}
+              isMagnifierActive={false}
+              loupeZoomLevel={loupeZoomLevel}
+              emptyMessage="No uploaded document selected"
+            />
+          </div>
+        )}
       </div>
     );
   }
@@ -760,22 +925,59 @@ export function DocumentInspectionView({
                       </div>
 
                       {/* Display attached remarks if any */}
-                      {existingRemarks.map((rem) => (
-                        <div
-                          key={rem.id}
-                          className="mt-1.5 space-y-0.5 rounded-lg border border-amber-300 bg-amber-100/80 p-2 text-xs font-medium text-amber-950 shadow-2xs"
-                        >
-                          <div className="flex items-center justify-between text-[10px] font-bold text-amber-900">
-                            <span>
-                              Remark by {rem.authorName} ({rem.authorRole})
-                            </span>
-                            <span>
-                              {new Date(rem.createdAt).toLocaleDateString()}
-                            </span>
+                      {existingRemarks.map((rem) => {
+                        const canModify = canModifyFieldRemark(rem);
+                        return (
+                          <div
+                            key={rem.id}
+                            className="mt-1.5 space-y-1 rounded-lg border border-amber-300 bg-amber-100/80 p-2 text-xs font-medium text-amber-950 shadow-2xs"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold text-amber-900">
+                              <span>
+                                Remark by {rem.authorName} ({rem.authorRole})
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <span>
+                                  {new Date(rem.createdAt).toLocaleDateString()}
+                                </span>
+                                {canModify ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setActiveRemarkField(field.label);
+                                        setEditingRemarkId(rem.id);
+                                        setRemarkText(rem.comment);
+                                      }}
+                                      className="inline-flex items-center gap-0.5 rounded bg-white/80 px-1.5 py-0.5 text-[10px] font-semibold text-[#009588] hover:bg-white"
+                                      title="Edit Comment"
+                                    >
+                                      <Edit3 className="size-2.5" />
+                                      Edit
+                                    </button>
+                                    {onDeleteRemark && (
+                                      <button
+                                        type="button"
+                                        onClick={() => onDeleteRemark(rem.id)}
+                                        className="inline-flex items-center rounded bg-white/80 p-0.5 text-rose-600 hover:bg-white"
+                                        title="Delete Comment"
+                                      >
+                                        <Trash2 className="size-2.5" />
+                                      </button>
+                                    )}
+                                  </>
+                                ) : (
+                                  <span className="inline-flex items-center gap-0.5 rounded bg-white/60 px-1.5 py-0.5 text-[9px] font-semibold text-slate-600">
+                                    <Lock className="size-2.5" />
+                                    Read-Only
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div>&ldquo;{rem.comment}&rdquo;</div>
                           </div>
-                          <div>&ldquo;{rem.comment}&rdquo;</div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
 
                     {/* Inline Add Remark / Flag Toggle */}
@@ -786,22 +988,27 @@ export function DocumentInspectionView({
                         onClick={() => {
                           if (isEditing) {
                             setActiveRemarkField(null);
+                            setEditingRemarkId(null);
+                            setRemarkText('');
                           } else {
                             setActiveRemarkField(field.label);
+                            setEditingRemarkId(null);
                             setRemarkText('');
                           }
                         }}
                         className="h-7 shrink-0 gap-1 border-slate-200 px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-emerald-50 hover:text-emerald-800"
                       >
                         <Plus className="size-3" />
-                        <span>{isEditing ? 'Cancel' : 'Add Remark / Flag'}</span>
+                        <span>
+                          {isEditing ? 'Cancel' : 'Add Remark / Flag'}
+                        </span>
                       </Button>
                     ) : (
                       <Badge
                         variant="outline"
-                        className="text-[10px] text-slate-400 border-slate-200"
+                        className="border-slate-200 text-[10px] text-slate-400"
                       >
-                        <Lock className="size-2.5 mr-1 text-slate-400" />
+                        <Lock className="mr-1 size-2.5 text-slate-400" />
                         Read-only
                       </Badge>
                     )}
@@ -821,7 +1028,11 @@ export function DocumentInspectionView({
                         <Button
                           size="sm"
                           variant="ghost"
-                          onClick={() => setActiveRemarkField(null)}
+                          onClick={() => {
+                            setActiveRemarkField(null);
+                            setEditingRemarkId(null);
+                            setRemarkText('');
+                          }}
                           className="h-7 text-xs"
                         >
                           Cancel
@@ -834,7 +1045,11 @@ export function DocumentInspectionView({
                           disabled={!remarkText.trim() || isSubmittingRemark}
                           className="h-7 rounded-[8px] bg-[#13c2b6] text-xs font-semibold text-white hover:bg-[#0fb2a6]"
                         >
-                          {isSubmittingRemark ? 'Saving...' : 'Save Remark'}
+                          {isSubmittingRemark
+                            ? 'Saving...'
+                            : editingRemarkId
+                              ? 'Update Remark'
+                              : 'Save Remark'}
                         </Button>
                       </div>
                     </div>
@@ -852,48 +1067,77 @@ export function DocumentInspectionView({
               <span className="text-xs font-bold tracking-wide text-slate-900 uppercase">
                 Right Pane: Scanned Document Viewer
               </span>
-              {/* Document Sub-tabs: Marksheet / Transcript, Degree Certificate, Provisional Certificate */}
-              <div className="flex items-center gap-1 rounded-md border border-slate-200 bg-white p-0.5 shadow-2xs">
-                <Button
-                  size="sm"
-                  variant={
-                    academicDocSubTab === 'marksheet' ? 'default' : 'ghost'
-                  }
-                  onClick={() => setAcademicDocSubTab('marksheet')}
-                  className={`h-6 px-2 text-[10px] font-semibold ${
-                    academicDocSubTab === 'marksheet'
-                      ? 'bg-[#13c2b6] text-white shadow-xs'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  Marksheet / Transcript
-                </Button>
-                <Button
-                  size="sm"
-                  variant={academicDocSubTab === 'degree' ? 'default' : 'ghost'}
-                  onClick={() => setAcademicDocSubTab('degree')}
-                  className={`h-6 px-2 text-[10px] font-semibold ${
-                    academicDocSubTab === 'degree'
-                      ? 'bg-[#13c2b6] text-white shadow-xs'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  Degree Certificate
-                </Button>
-                <Button
-                  size="sm"
-                  variant={
-                    academicDocSubTab === 'provisional' ? 'default' : 'ghost'
-                  }
-                  onClick={() => setAcademicDocSubTab('provisional')}
-                  className={`h-6 px-2 text-[10px] font-semibold ${
-                    academicDocSubTab === 'provisional'
-                      ? 'bg-[#13c2b6] text-white shadow-xs'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  Provisional Certificate
-                </Button>
+              {/* Document Sub-tabs: Dynamic from student's uploaded documents */}
+              <div className="flex flex-wrap items-center gap-1 rounded-md border border-slate-200 bg-white p-0.5 shadow-2xs">
+                {uploadedDocs.length > 0 ? (
+                  uploadedDocs.map((doc) => {
+                    const isActive = activeUploadedDoc?.id === doc.id;
+                    return (
+                      <Button
+                        key={doc.id}
+                        size="sm"
+                        variant={isActive ? 'default' : 'ghost'}
+                        onClick={() => setSelectedUploadedDocId(doc.id)}
+                        title={doc.originalName}
+                        className={`h-6 px-2 text-[10px] font-semibold ${
+                          isActive
+                            ? 'bg-[#13c2b6] text-white shadow-xs'
+                            : 'text-slate-600'
+                        }`}
+                      >
+                        {doc.label} ({doc.originalName})
+                        {doc.storageDisk === 'minio' ? ' — Legacy MinIO' : ''}
+                      </Button>
+                    );
+                  })
+                ) : (
+                  <>
+                    <Button
+                      size="sm"
+                      variant={
+                        academicDocSubTab === 'marksheet' ? 'default' : 'ghost'
+                      }
+                      onClick={() => setAcademicDocSubTab('marksheet')}
+                      className={`h-6 px-2 text-[10px] font-semibold ${
+                        academicDocSubTab === 'marksheet'
+                          ? 'bg-[#13c2b6] text-white shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Marksheet / Transcript
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={
+                        academicDocSubTab === 'degree' ? 'default' : 'ghost'
+                      }
+                      onClick={() => setAcademicDocSubTab('degree')}
+                      className={`h-6 px-2 text-[10px] font-semibold ${
+                        academicDocSubTab === 'degree'
+                          ? 'bg-[#13c2b6] text-white shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Degree Certificate
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={
+                        academicDocSubTab === 'provisional'
+                          ? 'default'
+                          : 'ghost'
+                      }
+                      onClick={() => setAcademicDocSubTab('provisional')}
+                      className={`h-6 px-2 text-[10px] font-semibold ${
+                        academicDocSubTab === 'provisional'
+                          ? 'bg-[#13c2b6] text-white shadow-xs'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Provisional Certificate
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -988,20 +1232,30 @@ export function DocumentInspectionView({
           <CardContent className="relative flex min-h-[540px] items-center justify-center overflow-hidden bg-slate-900/5 p-4">
             <DocumentFileViewer
               url={
-                academicDocSubTab === 'marksheet'
-                  ? activeRecord.documents.marksheetUrl
-                  : academicDocSubTab === 'degree'
-                    ? activeRecord.documents.degreeUrl
-                    : activeRecord.documents.provisionalUrl ||
-                      activeRecord.documents.degreeUrl
+                activeUploadedDoc
+                  ? activeUploadedDoc.url
+                  : academicDocSubTab === 'marksheet'
+                    ? activeRecord.documents.marksheetUrl
+                    : academicDocSubTab === 'degree'
+                      ? activeRecord.documents.degreeUrl
+                      : activeRecord.documents.provisionalUrl ||
+                        activeRecord.documents.degreeUrl
               }
-              title={`${activeRecord.boardOrUniversity} • ${academicDocSubTab === 'marksheet' ? 'Official Transcript / Marksheet' : academicDocSubTab === 'degree' ? 'Degree Certificate' : 'Provisional Certificate'}`}
+              title={
+                activeUploadedDoc
+                  ? `${activeRecord.boardOrUniversity} • ${activeUploadedDoc.label} (${activeUploadedDoc.originalName})`
+                  : `${activeRecord.boardOrUniversity} • ${academicDocSubTab === 'marksheet' ? 'Official Transcript / Marksheet' : academicDocSubTab === 'degree' ? 'Degree Certificate' : 'Provisional Certificate'}`
+              }
               zoom={academicZoom}
               rotate={academicRotate}
               isMagnifierActive={isMagnifierActive}
               loupeZoomLevel={loupeZoomLevel}
               onZoomChange={setLoupeZoomLevel}
-              emptyMessage={`No ${academicDocSubTab === 'marksheet' ? 'Transcript / Marksheet' : 'Degree Certificate'} Scan Uploaded for ${activeRecord.levelLabel}`}
+              emptyMessage={
+                activeUploadedDoc
+                  ? `No ${activeUploadedDoc.label} Scan Uploaded`
+                  : `No ${academicDocSubTab === 'marksheet' ? 'Transcript / Marksheet' : 'Degree Certificate'} Scan Uploaded for ${activeRecord.levelLabel}`
+              }
               minHeight="min-h-[540px]"
               frameHeight="h-[520px]"
             />

@@ -231,7 +231,7 @@ export function PortalSidebar({ metrics }: PortalSidebarProps) {
         </div>
         <div>Degree Attestation System</div>
         <div className="font-orbitron text-[10px] font-bold text-[#009588]">
-          Synapark CMMN Mode
+          WIRE CMMN Mode
         </div>
       </div>
     </aside>

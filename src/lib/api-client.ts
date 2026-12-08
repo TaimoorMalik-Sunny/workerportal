@@ -1,3 +1,4 @@
+import { sessionFetch } from '@/lib/portal-session';
 /**
  * Typed fetch wrapper for API calls with automatic Bearer token injection.
  * Enforces Keycloak authentication headers and normalizes errors.
@@ -6,19 +7,14 @@
 function getWorkerAuthToken(): string | null {
   if (typeof window === 'undefined') return null;
   try {
-    const local =
-      localStorage.getItem('hec_worker_token') ||
-      localStorage.getItem('hec_auth_token') ||
-      localStorage.getItem('KEYCLOAK_TOKEN');
+    const local = localStorage.getItem('hec_worker_token');
     if (local) return local;
   } catch {
     // ignore
   }
 
   if (typeof document !== 'undefined') {
-    const match = document.cookie.match(
-      /(?:^|;\s*)(?:hec_worker_token|hec_auth_token|KEYCLOAK_TOKEN)=([^;]*)/
-    );
+    const match = document.cookie.match(/(?:^|;\s*)hec_worker_token=([^;]*)/);
     if (match) return decodeURIComponent(match[1]);
   }
   return null;
@@ -39,7 +35,7 @@ export async function apiClient<T>(
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const response = await fetch(url, {
+  const response = await sessionFetch(url, {
     ...options,
     headers,
   });

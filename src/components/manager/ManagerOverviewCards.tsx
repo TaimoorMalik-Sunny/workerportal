@@ -77,8 +77,7 @@ export function ManagerOverviewCards({
             </h3>
             <p className="mt-1 text-xs leading-relaxed text-slate-600">
               Reassign scrutiny and attestation caseloads dynamically to
-              role-compatible colleagues with Synapark BPMN/CMMN event audit
-              trails.
+              role-compatible colleagues with WIRE BPMN/CMMN event audit trails.
             </p>
           </div>
         </div>

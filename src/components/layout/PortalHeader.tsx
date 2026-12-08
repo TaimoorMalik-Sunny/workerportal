@@ -14,6 +14,8 @@ import {
 import { useAppStore } from '@/store/use-app-store';
 import { ROLE_PROFILES } from '@/config/roles';
 import { RoleType } from '@/types/workflow';
+import { ensureFreshWorkerToken, logoutWorker } from '@/services/auth';
+import { expireSession, isPortalTokenValid } from '@/lib/portal-session';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -36,6 +38,40 @@ export function PortalHeader() {
   } = useAppStore();
 
   const currentProfile = ROLE_PROFILES[activeRole];
+  const [workerIdentity, setWorkerIdentity] = React.useState<{
+    name: string;
+    subtitle: string;
+  } | null>(null);
+
+  React.useEffect(() => {
+    try {
+      const raw = localStorage.getItem('hec_worker_user');
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          full_name?: string;
+          email?: string;
+          username?: string;
+        };
+        setWorkerIdentity({
+          name: parsed.full_name || parsed.username || 'HEC Officer',
+          subtitle: parsed.email || currentProfile.shortTitle,
+        });
+      }
+    } catch {
+      // ignore
+    }
+    const verifySession = async () => {
+      const token = await ensureFreshWorkerToken();
+      if (!isPortalTokenValid(token)) {
+        expireSession();
+      }
+    };
+    void verifySession();
+    const interval = setInterval(() => {
+      void verifySession();
+    }, 30000);
+    return () => clearInterval(interval);
+  }, []);
 
   const handleRoleSelect = (role: RoleType) => {
     setActiveRole(role);
@@ -120,12 +156,11 @@ export function PortalHeader() {
             <p className="text-xs font-medium text-slate-300">
               Greeting&apos;s,{' '}
               <span className="font-orbitron font-bold text-white">
-                {currentProfile.defaultUser.name}
+                {workerIdentity?.name || currentProfile.shortTitle}
               </span>
             </p>
             <p className="font-mono text-[10px] text-slate-400">
-              {currentProfile.defaultUser.designation} •{' '}
-              {currentProfile.defaultUser.employeeId}
+              {workerIdentity?.subtitle || currentProfile.shortTitle}
             </p>
           </div>
 
@@ -186,14 +221,16 @@ export function PortalHeader() {
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {/* Quick Exit to Gateway */}
-          <Link
-            href="/"
-            title="Switch Persona / Exit to Gateway"
+          {/* Sign Out (Frontend + Keycloak) */}
+          <button
+            type="button"
+            onClick={() => void logoutWorker()}
+            title="Sign Out"
+            aria-label="Sign Out"
             className="rounded-xl p-2 text-slate-300 transition-colors hover:bg-[#173e81] hover:text-white"
           >
             <LogOut className="size-4" />
-          </Link>
+          </button>
         </div>
       </div>
     </header>

@@ -7,7 +7,6 @@ export async function POST(_request: NextRequest) {
   });
 
   response.cookies.delete('hec_worker_token');
-  response.cookies.delete('hec_auth_token');
 
   return response;
 }

@@ -1,11 +1,17 @@
 'use client';
 
 import * as React from 'react';
+import { expireSession, isPortalTokenValid } from '@/lib/portal-session';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Loader2, ShieldCheck, AlertCircle, ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { exchangeKeycloakCodeForToken, getPKCECodeVerifier } from '@/lib/keycloak';
-import { mapRoleSlugToWorkflowRole } from '@/services/auth';
+import {
+  exchangeKeycloakCodeForToken,
+  getPKCECodeVerifier,
+  isJwtExpired,
+  parseJwtPayload,
+} from '@/lib/keycloak';
+import { mapRoleSlugToWorkflowRole, type WorkerUser } from '@/services/auth';
 import { useAppStore } from '@/store/use-app-store';
 
 function WorkerAuthCallbackContent() {
@@ -27,29 +33,6 @@ function WorkerAuthCallbackContent() {
   const authProcessingRef = React.useRef(false);
 
   React.useEffect(() => {
-    // 0. If user already has an active session (e.g. from page reload or first React mount)
-    if (typeof window !== 'undefined') {
-      const existingToken =
-        localStorage.getItem('hec_worker_token') ||
-        localStorage.getItem('hec_auth_token');
-      const existingUserRaw = localStorage.getItem('hec_worker_user');
-      if (existingToken && existingUserRaw) {
-        try {
-          const user = JSON.parse(existingUserRaw);
-          if (user && user.roles) {
-            const { roleType, targetPath } = mapRoleSlugToWorkflowRole(
-              user.roles
-            );
-            setActiveRole(roleType);
-            router.replace(targetPath);
-            return;
-          }
-        } catch {
-          // continue with code exchange
-        }
-      }
-    }
-
     if (authProcessingRef.current) return;
     authProcessingRef.current = true;
 
@@ -80,107 +63,121 @@ function WorkerAuthCallbackContent() {
         const tokenRes = await exchangeKeycloakCodeForToken({
           code,
           codeVerifier: verifier,
+          state,
         });
 
         if (!tokenRes.success || !tokenRes.tokens?.access_token) {
-          // If code was already exchanged in a previous mount or parallel call, check if token was saved
-          if (typeof window !== 'undefined') {
-            const tokenSaved =
-              localStorage.getItem('hec_worker_token') ||
-              localStorage.getItem('hec_auth_token');
-            const userRaw = localStorage.getItem('hec_worker_user');
-            if (tokenSaved && userRaw) {
-              const u = JSON.parse(userRaw);
-              const { roleType, targetPath } = mapRoleSlugToWorkflowRole(
-                u.roles || []
-              );
-              setActiveRole(roleType);
-              router.replace(targetPath);
-              return;
-            }
-          }
-
-          throw new Error(
-            tokenRes.error ||
-              'Failed to exchange authorization code for session tokens.'
-          );
+          throw new Error(tokenRes.error || 'Keycloak token exchange failed.');
         }
 
         const accessToken = tokenRes.tokens.access_token;
-        const refreshToken = tokenRes.tokens.refresh_token;
-
-        setStatusMessage('Syncing worker profile with HEC backend...');
-
-        // 2. Validate token and synchronize with Laravel Backend
-        const baseUrl =
-          process.env.NEXT_PUBLIC_API_BASE_URL?.replace(/\/+$/, '') ||
-          'http://localhost:8000';
-
-        const backendRes = await fetch(`${baseUrl}/api/v1/worker/auth/login`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Accept: 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-          },
-          body: JSON.stringify({
-            access_token: accessToken,
-          }),
-        });
-
-        const backendData = await backendRes.json().catch(() => ({}));
-
-        if (!backendRes.ok || !backendData.success) {
+        if (!isPortalTokenValid(accessToken)) {
+          expireSession();
           throw new Error(
-            backendData.message ||
-              'HEC Backend failed to validate worker Keycloak credentials.'
+            'Keycloak returned an expired or invalid access token.'
           );
         }
 
-        // 3. Save tokens and worker profile in localStorage and cookies
+        setStatusMessage('Establishing worker session from Keycloak claims...');
+
+        const claims = parseJwtPayload(accessToken);
+        const clientKey =
+          process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID || 'hec-worker-portal';
+        const kcRoles = [
+          ...(claims?.realm_access?.roles || []),
+          ...(claims?.resource_access?.[clientKey]?.roles || []),
+        ];
+        // Laravel is authoritative for the university role and membership. The
+        // Workflow-Engine client roles may not be present under the portal client.
+        let backendRoles: string[] = [];
+        let backendUserId = 0;
+        let universityId: string | null = null;
+        let universityName: string | null = null;
+        try {
+          const baseUrl =
+            process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000';
+          const response = await fetch(
+            `${baseUrl.replace(/\/$/, '')}/api/v1/worker/profile`,
+            {
+              headers: {
+                Accept: 'application/json',
+                Authorization: `Bearer ${accessToken}`,
+              },
+            }
+          );
+          if (response.status === 401) {
+            expireSession();
+            return;
+          }
+          if (response.ok) {
+            const { data } = await response.json();
+            backendRoles = Array.isArray(data?.roles)
+              ? data.roles
+                  .map(
+                    (role: { slug?: string; name?: string }) =>
+                      role.slug || role.name
+                  )
+                  .filter(Boolean)
+              : [];
+            backendUserId = Number(data?.id) || 0;
+            universityId = data?.universities?.[0]?.id ?? null;
+            universityName = data?.universities?.[0]?.name ?? null;
+          }
+        } catch {
+          // Keep the existing token-claim fallback when the backend is unavailable.
+        }
+        const effectiveRoles = backendRoles.length ? backendRoles : kcRoles;
+        const workerUser: WorkerUser = {
+          id: backendUserId,
+          university_id: universityId,
+          university_name: universityName,
+          keycloak_id: claims?.sub,
+          full_name:
+            claims?.name || claims?.preferred_username || 'HEC Officer',
+          email: claims?.email || '',
+          username: claims?.preferred_username || 'worker',
+          portal: 'worker',
+          roles: effectiveRoles,
+          permissions: [],
+          password_change_required: false,
+        };
+
+        // Save tokens and worker profile in localStorage, sessionStorage, and cookies
         if (typeof window !== 'undefined') {
           localStorage.setItem('hec_worker_token', accessToken);
-          localStorage.setItem('hec_auth_token', accessToken);
-          localStorage.setItem('KEYCLOAK_TOKEN', accessToken);
-          if (refreshToken) {
-            localStorage.setItem('hec_worker_refresh_token', refreshToken);
+          localStorage.setItem('hec_worker_user', JSON.stringify(workerUser));
+          if (tokenRes.tokens.refresh_token) {
+            sessionStorage.setItem(
+              'kc_worker_refresh_token',
+              tokenRes.tokens.refresh_token
+            );
           }
-          if (backendData.data?.user) {
-            localStorage.setItem(
-              'hec_worker_user',
-              JSON.stringify(backendData.data.user)
+          if (tokenRes.tokens.id_token) {
+            sessionStorage.setItem(
+              'kc_worker_id_token',
+              tokenRes.tokens.id_token
             );
           }
 
           const maxAge = tokenRes.tokens.expires_in || 3600;
           document.cookie = `hec_worker_token=${encodeURIComponent(accessToken)}; path=/; max-age=${maxAge}; SameSite=Lax`;
-          document.cookie = `hec_auth_token=${encodeURIComponent(accessToken)}; path=/; max-age=${maxAge}; SameSite=Lax`;
-          document.cookie = `KEYCLOAK_TOKEN=${encodeURIComponent(accessToken)}; path=/; max-age=${maxAge}; SameSite=Lax`;
         }
 
-        // 4. Map worker role (e.g. Controller L1, Attestation, Scrutiny) and set active role
-        const roles = backendData.data?.user?.roles || [];
-        const { roleType, targetPath } = mapRoleSlugToWorkflowRole(roles);
+        let roleType: ReturnType<typeof mapRoleSlugToWorkflowRole>['roleType'] =
+          'ROLE_HEC_MANAGER';
+        let targetPath = '/dashboard/manager?tab=overview';
+        try {
+          const mapped = mapRoleSlugToWorkflowRole(effectiveRoles);
+          roleType = mapped.roleType;
+          targetPath = mapped.targetPath;
+        } catch {
+          // Default to manager overview in Phase 1 if Keycloak user has no role claim mapped yet
+        }
         setActiveRole(roleType);
-
-        // Determine destination (default to role workspace e.g. /dashboard/controller-l1)
-        let destination = targetPath;
-        if (state) {
-          try {
-            const decoded = decodeURIComponent(state);
-            if (
-              decoded.startsWith('/') &&
-              !decoded.startsWith('//') &&
-              !decoded.startsWith('/login') &&
-              !decoded.startsWith('/auth') &&
-              decoded !== '/dashboard'
-            ) {
-              destination = decoded;
-            }
-          } catch {
-            // ignore
-          }
-        }
+        const returnUrl =
+          tokenRes.returnUrl === '/dashboard'
+            ? targetPath
+            : tokenRes.returnUrl || targetPath;
 
         // Clean up PKCE verifiers
         try {
@@ -192,11 +189,13 @@ function WorkerAuthCallbackContent() {
           // ignore
         }
         document.cookie = 'kc_code_verifier=; path=/; max-age=0; SameSite=Lax';
-        document.cookie = 'kc_worker_verifier=; path=/; max-age=0; SameSite=Lax';
+        document.cookie =
+          'kc_worker_verifier=; path=/; max-age=0; SameSite=Lax';
 
-        router.replace(destination);
+        router.replace(returnUrl);
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Authentication failed';
+        const msg =
+          err instanceof Error ? err.message : 'Authentication failed';
         setErrorMessage(msg);
       }
     }
@@ -206,7 +205,7 @@ function WorkerAuthCallbackContent() {
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-slate-950 px-4 py-12 text-white">
-      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/80 p-8 shadow-2xl backdrop-blur-xl text-center">
+      <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900/80 p-8 text-center shadow-2xl backdrop-blur-xl">
         <div className="mx-auto mb-6 flex size-14 items-center justify-center rounded-2xl border border-emerald-500/20 bg-emerald-500/10 text-emerald-400">
           <ShieldCheck className="size-8" />
         </div>

@@ -8,23 +8,26 @@ import {
   AlertTriangle,
   PauseCircle,
   FileSearch,
+  Loader2,
 } from 'lucide-react';
 import { DashboardMetrics } from '@/types/workflow';
 import { useAppStore } from '@/store/use-app-store';
 import { Card } from '@/components/ui/card';
+import { Skeleton } from '@/components/ui/skeleton';
 
 interface KpiStripProps {
   metrics: DashboardMetrics | null;
+  isLoading?: boolean;
 }
 
-export function KpiStrip({ metrics }: KpiStripProps) {
+export function KpiStrip({ metrics, isLoading = false }: KpiStripProps) {
   const { selectedStatusFilter, setSelectedStatusFilter } = useAppStore();
 
   const cards = [
     {
       id: 'Delayed',
       label: 'Delayed (SLA)',
-      count: metrics?.delayedCount ?? 1,
+      count: metrics?.delayedCount ?? 0,
       icon: AlertTriangle,
       colorText: 'text-[#e40014]',
       bgColor: 'bg-[#e40014]/10',
@@ -35,7 +38,7 @@ export function KpiStrip({ metrics }: KpiStripProps) {
     {
       id: 'Pending',
       label: 'Pending Queue',
-      count: metrics?.pendingCount ?? 2,
+      count: metrics?.pendingCount ?? 0,
       icon: Clock,
       colorText: 'text-[#f05100]',
       bgColor: 'bg-[#fcbb00]/15',
@@ -46,7 +49,7 @@ export function KpiStrip({ metrics }: KpiStripProps) {
     {
       id: 'In-Process',
       label: 'In-Process',
-      count: metrics?.inProcessCount ?? 1,
+      count: metrics?.inProcessCount ?? 0,
       icon: FileSearch,
       colorText: 'text-[#173e81]',
       bgColor: 'bg-[#27b2d7]/15',
@@ -57,7 +60,7 @@ export function KpiStrip({ metrics }: KpiStripProps) {
     {
       id: 'On-Holding',
       label: 'On-Holding',
-      count: metrics?.onHoldingCount ?? 1,
+      count: metrics?.onHoldingCount ?? 0,
       icon: PauseCircle,
       colorText: 'text-[#0d2a55]',
       bgColor: 'bg-[#87cbde]/25',
@@ -68,7 +71,7 @@ export function KpiStrip({ metrics }: KpiStripProps) {
     {
       id: 'Revision',
       label: 'Revision',
-      count: metrics?.revisionCount ?? 1,
+      count: metrics?.revisionCount ?? 0,
       icon: RotateCcw,
       colorText: 'text-[#f05100]',
       bgColor: 'bg-[#f05100]/10',
@@ -79,7 +82,7 @@ export function KpiStrip({ metrics }: KpiStripProps) {
     {
       id: 'Approved',
       label: 'Approved / Attested',
-      count: metrics?.approvedCount ?? 1,
+      count: metrics?.approvedCount ?? 0,
       icon: CheckCircle2,
       colorText: 'text-[#009588]',
       bgColor: 'bg-[#13c2b6]/15',
@@ -118,19 +121,28 @@ export function KpiStrip({ metrics }: KpiStripProps) {
 
             <div className="mt-3.5">
               <div className="flex items-baseline justify-between">
-                <div
-                  className={`font-orbitron text-2xl font-bold tracking-tight tabular-nums sm:text-3xl ${card.colorText}`}
-                >
-                  {card.count}
-                </div>
-                {isSelected && (
+                {isLoading ? (
+                  <div className="flex items-center gap-2 py-1">
+                    <Skeleton className="h-8 w-12 rounded-lg bg-slate-200/80" />
+                    <Loader2
+                      className={`size-4 animate-spin ${card.colorText} opacity-70`}
+                    />
+                  </div>
+                ) : (
+                  <div
+                    className={`font-orbitron text-2xl font-bold tracking-tight tabular-nums sm:text-3xl ${card.colorText}`}
+                  >
+                    {card.count}
+                  </div>
+                )}
+                {isSelected && !isLoading && (
                   <span className="font-orbitron rounded-md border border-[#13c2b6] bg-[#13c2b6] px-1.5 py-0.5 text-[9px] font-bold text-white shadow-2xs">
                     FILTERED
                   </span>
                 )}
               </div>
               <p className="mt-0.5 truncate text-[11px] font-medium text-[#666666]">
-                {card.subtext}
+                {isLoading ? 'Syncing metric...' : card.subtext}
               </p>
             </div>
           </Card>
