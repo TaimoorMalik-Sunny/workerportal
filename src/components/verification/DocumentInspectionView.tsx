@@ -1085,6 +1085,7 @@ export function DocumentInspectionView({
                             : 'text-slate-600'
                         }`}
                       >
+                        {doc.selectedForAttestation ? '✓ ATTESTATION · ' : ''}
                         {doc.label} ({doc.originalName})
                         {doc.storageDisk === 'minio' ? ' — Legacy MinIO' : ''}
                       </Button>

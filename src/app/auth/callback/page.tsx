@@ -1,4 +1,5 @@
 'use client';
+import { requiredEnv } from '@/lib/required-env';
 
 import * as React from 'react';
 import { expireSession, isPortalTokenValid } from '@/lib/portal-session';
@@ -81,8 +82,10 @@ function WorkerAuthCallbackContent() {
         setStatusMessage('Establishing worker session from Keycloak claims...');
 
         const claims = parseJwtPayload(accessToken);
-        const clientKey =
-          process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID || 'hec-worker-portal';
+        const clientKey = requiredEnv(
+          process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID,
+          'NEXT_PUBLIC_KEYCLOAK_CLIENT_ID'
+        );
         const kcRoles = [
           ...(claims?.realm_access?.roles || []),
           ...(claims?.resource_access?.[clientKey]?.roles || []),
@@ -94,8 +97,10 @@ function WorkerAuthCallbackContent() {
         let universityId: string | null = null;
         let universityName: string | null = null;
         try {
-          const baseUrl =
-            process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000';
+          const baseUrl = requiredEnv(
+            process.env.NEXT_PUBLIC_API_BASE_URL,
+            'NEXT_PUBLIC_API_BASE_URL'
+          );
           const response = await fetch(
             `${baseUrl.replace(/\/$/, '')}/api/v1/worker/profile`,
             {

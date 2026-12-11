@@ -185,6 +185,7 @@ export interface HECApplication {
   uploadedDocuments?: Array<{
     id: string;
     documentType: string;
+    selectedForAttestation?: boolean;
     label: string;
     originalName: string;
     mimeType: string;

@@ -1,3 +1,4 @@
+import { requiredEnv } from '@/lib/required-env';
 import { sessionFetch } from '@/lib/portal-session';
 import {
   AttestedDocumentChecklist,
@@ -25,8 +26,10 @@ import {
   CirculationExecutionResult,
 } from '@/types/workflow';
 
-const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000';
+const API_BASE_URL = requiredEnv(
+  process.env.NEXT_PUBLIC_API_BASE_URL,
+  'NEXT_PUBLIC_API_BASE_URL'
+);
 
 function getAuthHeaders(): Record<string, string> {
   const token =
@@ -569,15 +572,22 @@ export function mapBackendApplicationToHECApplication(
       for (const d of sorted) {
         const dt = String(d.document_type || 'document');
         const ddVal = degreeDetails[dt];
-        const preferredId = Array.isArray(ddVal) ? ddVal[0]?.uploadId : null;
-        if (preferredId && String(d.id) === String(preferredId)) {
+        const preferredId = Array.isArray(ddVal)
+          ? ddVal[0]?.uploadId
+          : typeof ddVal === 'string'
+            ? ddVal.match(/\/documents\/([0-9a-f-]{36})$/i)?.[1]
+            : null;
+        if (
+          preferredId &&
+          String(d.id).toLowerCase() === String(preferredId).toLowerCase()
+        ) {
           latestByType.set(dt, d);
         } else if (!latestByType.has(dt)) {
           latestByType.set(dt, d);
         }
       }
 
-      return Array.from(latestByType.values()).map((d: any) => {
+      return sorted.map((d: any) => {
         const dt = String(d.document_type || 'document');
         const fallbackLabel = dt
           .replace(/^upload_/, '')
@@ -590,8 +600,26 @@ export function mapBackendApplicationToHECApplication(
         return {
           id: String(d.id),
           documentType: dt,
-          label: labelMap[dt] || fallbackLabel,
+          label:
+            (labelMap[dt] || fallbackLabel) +
+            (latestByType.get(dt)?.id !== d.id ? ' (Previous upload)' : ''),
           originalName: String(d.original_name || dt),
+          selectedForAttestation:
+            raw.payment_summary?.status === 'paid' &&
+            (raw.payment_summary?.items ?? []).some(
+              (item: { document_id?: string; service_code?: string }) => {
+                const fields: Record<string, string> = {
+                  attest_degree: 'upload_original_degree',
+                  attest_transcript: 'upload_original_transcript',
+                  attest_provisional: 'upload_provisional_cert',
+                  attest_equivalence: 'upload_equivalence_cert',
+                };
+                return (
+                  fields[item.service_code ?? ''] === dt &&
+                  latestByType.get(dt)?.id === d.id
+                );
+              }
+            ),
           mimeType: String(d.mime_type || ''),
           storageDisk: String(d.disk || ''),
           url: `${API_BASE_URL}/api/v1/staff/documents/${d.id}/download${extHint}`,
@@ -827,7 +855,19 @@ export const workflowEngine = {
       {
         method: 'POST',
         headers: getAuthHeaders(),
-        body: JSON.stringify(input),
+        body: JSON.stringify({
+          ...input,
+          comment: input.comments,
+          form_submission:
+            input.targetState === 'PENDING_CONTROLLER_L2' &&
+            input.actorRole === 'ROLE_CONTROLLER_L1'
+              ? {
+                  ufp_declaration: window.confirm(
+                    'Confirm that the degree and transcript have been verified against the university academic gazette.'
+                  ),
+                }
+              : undefined,
+        }),
       }
     );
 
@@ -863,8 +903,8 @@ export const workflowEngine = {
     return {
       success: true,
       applicationId: input.applicationId,
-      processInstanceId: `proc-${input.applicationId}`,
-      taskId: `task-${Date.now()}`,
+      processInstanceId: String(data.synapark_instance_id ?? ''),
+      taskId: String(data.taskId ?? ''),
       previousState,
       currentState,
       semanticStatus,

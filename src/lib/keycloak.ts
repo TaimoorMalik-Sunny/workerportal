@@ -1,3 +1,4 @@
+import { requiredEnv } from '@/lib/required-env';
 /** Authorization Code + PKCE. Tokens are never accepted from redirect URL fragments. */
 export interface KeycloakTokenResponse {
   access_token: string;
@@ -25,20 +26,26 @@ type TokenExchange = {
 };
 
 export function getKeycloakIssuerUrl(): string {
-  const base =
-    process.env.NEXT_PUBLIC_KEYCLOAK_URL || 'http://10.179.1.101:8081';
-  const realm = process.env.NEXT_PUBLIC_KEYCLOAK_REALM || 'hec-admin';
+  const base = requiredEnv(
+    process.env.NEXT_PUBLIC_KEYCLOAK_URL,
+    'NEXT_PUBLIC_KEYCLOAK_URL'
+  );
+  const realm = requiredEnv(
+    process.env.NEXT_PUBLIC_KEYCLOAK_REALM,
+    'NEXT_PUBLIC_KEYCLOAK_REALM'
+  );
   return base.replace(/\/+$/, '') + '/realms/' + realm;
 }
 function clientId(): string {
-  return process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID || 'hec-worker-portal';
+  return requiredEnv(
+    process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID,
+    'NEXT_PUBLIC_KEYCLOAK_CLIENT_ID'
+  );
 }
 function redirectUri(): string {
-  return (
-    process.env.NEXT_PUBLIC_KEYCLOAK_REDIRECT_URI ||
-    (typeof window === 'undefined'
-      ? 'http://localhost:3002/auth/callback'
-      : window.location.origin + '/auth/callback')
+  return requiredEnv(
+    process.env.NEXT_PUBLIC_KEYCLOAK_REDIRECT_URI,
+    'NEXT_PUBLIC_KEYCLOAK_REDIRECT_URI'
   );
 }
 export function safeReturnUrl(value = '/dashboard'): string {

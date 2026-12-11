@@ -1,3 +1,4 @@
+import { requiredEnv } from '@/lib/required-env';
 import {
   getKeycloakIssuerUrl,
   isJwtExpired,
@@ -14,9 +15,10 @@ export function isPortalTokenValid(token: string | null | undefined): boolean {
   return (
     claims?.iss === getKeycloakIssuerUrl() &&
     claims?.azp ===
-      (process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID === 'hec-backend'
-        ? 'hec-worker-portal'
-        : process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID || 'hec-worker-portal')
+      requiredEnv(
+        process.env.NEXT_PUBLIC_KEYCLOAK_CLIENT_ID,
+        'NEXT_PUBLIC_KEYCLOAK_CLIENT_ID'
+      )
   );
 }
 
@@ -80,7 +82,10 @@ export async function sessionFetch(
 ): Promise<Response> {
   if (!protectedPage()) return fetch(input, init);
   const api = new URL(
-    process.env.NEXT_PUBLIC_API_BASE_URL || 'http://localhost:8000',
+    requiredEnv(
+      process.env.NEXT_PUBLIC_API_BASE_URL,
+      'NEXT_PUBLIC_API_BASE_URL'
+    ),
     window.location.origin
   );
   const target = new URL(input, window.location.origin);
